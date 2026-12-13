@@ -1,6 +1,7 @@
 #include "cbase.h"
 #ifdef EZ2_VR
 #include "vr_manager.h"
+#include "vr_weapon_showcase.h"
 #include "baseclientrendertargets.h"
 #include "cdll_client_int.h"
 #include "ienginevgui.h"
@@ -401,6 +402,7 @@ void CVRManager::Shutdown()
 {
 	ReleaseMenuClick();
 	ReleaseHandModels();
+	EZ2VR_ClearWeaponShowcase();
 	if (m_connected)
 	{
 		SetMenuOverlayMode(EZ2VR_MENU_HIDDEN);

@@ -55,6 +55,7 @@
 #include "client_virtualreality.h"
 #ifdef EZ2_VR
 #include "vr_manager.h"
+#include "vr_weapon_showcase.h"
 #endif
 
 #ifdef PORTAL
@@ -2254,7 +2255,10 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 
 #ifdef EZ2_VR
 		if ( bVREyePass )
+		{
 			g_EZ2VRManager.DrawHandDebug();
+			EZ2VR_DrawWeaponShowcaseAxes();
+		}
 #endif
 
 		// Finish scene

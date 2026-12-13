@@ -25,6 +25,8 @@ $Project "Client (Entropy Zero 2)"
 	{
 		$File	"vr_manager.cpp"
 		$File	"vr_manager.h"
+		$File	"vr_weapon_showcase.cpp"
+		$File	"vr_weapon_showcase.h"
 		$File	"hud_chat.cpp"
 		$File	"c_team_objectiveresource.cpp"
 		$File	"c_team_objectiveresource.h"

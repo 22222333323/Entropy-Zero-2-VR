@@ -3571,11 +3571,24 @@ int C_BaseAnimating::InternalDrawModel( int flags )
 		CStudioHdr *pHdr = GetModelPtr();
 		if ( pHdr && pBoneToWorld && pHdr->numbones() == 1 )
 		{
-			// Scale the bone to world at this point
-			const float flScale = GetModelScale();
-			VectorScale( (*pBoneToWorld)[0], flScale, (*pBoneToWorld)[0] );
-			VectorScale( (*pBoneToWorld)[1], flScale, (*pBoneToWorld)[1] );
-			VectorScale( (*pBoneToWorld)[2], flScale, (*pBoneToWorld)[2] );
+#ifdef EZ2_VR
+			if ( UseResolvedSingleBoneDrawTransform() )
+			{
+				// SetupBones already applies the model scale or copies the scaled bonemerge matrix.
+				if ( bMarkAsDrawn && ( pInfo->flags & STUDIO_RENDER ) )
+					bMarkAsDrawn = SetupBones( pBoneToWorld, 1, BONE_USED_BY_ANYTHING, gpGlobals->curtime );
+			}
+			else
+			{
+#endif
+				// Scale the bone to world at this point
+				const float flScale = GetModelScale();
+				VectorScale( (*pBoneToWorld)[0], flScale, (*pBoneToWorld)[0] );
+				VectorScale( (*pBoneToWorld)[1], flScale, (*pBoneToWorld)[1] );
+				VectorScale( (*pBoneToWorld)[2], flScale, (*pBoneToWorld)[2] );
+#ifdef EZ2_VR
+			}
+#endif
 		}
 	}
 
