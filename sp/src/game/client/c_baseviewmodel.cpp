@@ -7,6 +7,9 @@
 //=============================================================================//
 #include "cbase.h"
 #include "c_baseviewmodel.h"
+#ifdef EZ2_VR
+#include "vr_manager.h"
+#endif
 #include "model_types.h"
 #include "hud.h"
 #include "view_shared.h"
@@ -256,6 +259,10 @@ void C_BaseViewModel::ApplyBoneMatrixTransform( matrix3x4_t& transform )
 //-----------------------------------------------------------------------------
 bool C_BaseViewModel::ShouldDraw()
 {
+#ifdef EZ2_VR
+	if ( g_EZ2VRManager.ShouldHideFlatViewModel() )
+		return false;
+#endif
 	if ( engine->IsHLTV() )
 	{
 		return ( HLTVCamera()->GetMode() == OBS_MODE_IN_EYE &&

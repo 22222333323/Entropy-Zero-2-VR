@@ -1,6 +1,7 @@
 #include "cbase.h"
 #ifdef EZ2_VR
 #include "vr_manager.h"
+#include "vr_hands.h"
 #include "vr_weapon_showcase.h"
 #include "baseclientrendertargets.h"
 #include "cdll_client_int.h"
@@ -53,6 +54,8 @@ namespace
 	ConVar ez2vr_hand_debug("ez2vr_hand_debug", "1", FCVAR_ARCHIVE, "Draw both tracked hands in the VR stereo scene.");
 	ConVar ez2vr_hand_debug_model("ez2vr_hand_debug_model", "models/weapons/w_pistol.mdl", FCVAR_ARCHIVE, "Studio model for tracked hands; empty uses a box.");
 	ConVar ez2vr_hand_debug_scale("ez2vr_hand_debug_scale", "1.0", FCVAR_ARCHIVE, "Scale of the VR debug model.", true, 0.01f, true, 10.0f);
+	ConVar ez2vr_hand_debug_axes("ez2vr_hand_debug_axes", "0", FCVAR_ARCHIVE, "Draw Stage 3 tracked-hand coordinate axes in VR.");
+	ConVar ez2vr_hide_flat_viewmodel("ez2vr_hide_flat_viewmodel", "1", FCVAR_ARCHIVE, "Hide the flat first-person viewmodel while VR is active.");
 	std::atomic<uint32> s_captureQueueDebugLogCount(0);
 
 	bool IsMainMenu()
@@ -402,6 +405,7 @@ void CVRManager::Shutdown()
 {
 	ReleaseMenuClick();
 	ReleaseHandModels();
+	EZ2VR_ClearHands();
 	EZ2VR_ClearWeaponShowcase();
 	if (m_connected)
 	{
@@ -532,7 +536,8 @@ void CVRManager::ReleaseHandModels()
 void CVRManager::UpdateHandModels()
 {
 	const char* name = ez2vr_hand_debug_model.GetString();
-	if (!ez2vr_hand_debug.GetBool() || !*name)
+	const bool drawModels = ez2vr_hand_debug.GetBool() && !(IsEnabled() && EZ2VR_AreArmsEnabled());
+	if (!drawModels || !*name)
 	{
 		if (!m_handModelName.IsEmpty())
 			ReleaseHandModels();
@@ -593,7 +598,9 @@ void CVRManager::UpdateHandModels()
 
 void CVRManager::DrawHandDebug()
 {
-	if (!m_bRenderingVREye || !ez2vr_hand_debug.GetBool())
+	const bool drawModels = ez2vr_hand_debug.GetBool() && !(IsEnabled() && EZ2VR_AreArmsEnabled());
+	const bool drawAxes = ez2vr_hand_debug_axes.GetBool();
+	if (!m_bRenderingVREye || (!drawModels && !drawAxes))
 		return;
 
 	C_BaseAnimating::AutoAllowBoneAccess boneAccess(true, false);
@@ -606,13 +613,13 @@ void CVRManager::DrawHandDebug()
 		Vector origin;
 		QAngle angles;
 		MatrixAngles(transform, angles, origin);
-		C_BaseAnimating* entity = m_handModels[hand].Get();
-		if (!entity || !entity->DrawModel(STUDIO_RENDER))
+		C_BaseAnimating* entity = drawModels ? m_handModels[hand].Get() : nullptr;
+		if (drawModels && (!entity || !entity->DrawModel(STUDIO_RENDER)))
 		{
 			const float s = ez2vr_hand_debug_scale.GetFloat();
 			RenderBox(origin, angles, Vector(-s, -s, -s), Vector(s, s, s), Color(96, 96, 96, 255), true);
 		}
-		for (int axis = 0; axis < 3; ++axis)
+		for (int axis = 0; drawAxes && axis < 3; ++axis)
 		{
 			Vector direction;
 			MatrixGetColumn(transform, axis, direction);
@@ -631,6 +638,27 @@ bool CVRManager::IsStereoRenderActive()
 bool CVRManager::ShouldHideFirstPersonBody() const
 {
 	return IsEnabled() && m_bRenderingVREye && ez2vr_hide_fp_body.GetBool();
+}
+
+bool CVRManager::ShouldHideFlatViewModel() const
+{
+	return IsEnabled() && ez2vr_hide_flat_viewmodel.GetBool();
+}
+
+C_EZ2VRHands* CVRManager::GetHandsEntity() const
+{
+	return EZ2VR_GetHands();
+}
+
+void CVRManager::UpdateHandsEntity()
+{
+	if ( IsEnabled() && EZ2VR_AreArmsEnabled() && !IsMainMenu() && !engine->IsDrawingLoadingImage() )
+	{
+		EZ2VR_InputState input = {};
+		if ( m_getInputState )
+			m_getInputState( &input );
+		EZ2VR_UpdateHands( m_headWorldMatrix, m_handWorld, m_handValid, input );
+	}
 }
 
 bool CVRManager::BeginEyeRender(int eye)
@@ -853,6 +881,7 @@ void CVRManager::ApplyTracking(CViewSetup& view)
 		QAngle relativeAngles;
 		MatrixAngles(matHmdRelative, relativeAngles);
 		m_locomotionYaw = m_playspaceAngles.y + relativeAngles.y;
+		UpdateHandsEntity();
 		return;
 	}
 	ConcatTransforms(matPlayspace, matHmdRelative, m_headWorldMatrix);
@@ -860,6 +889,7 @@ void CVRManager::ApplyTracking(CViewSetup& view)
 	m_locomotionYaw = m_headAngles.y;
 	view.origin = m_headOrigin;
 	view.angles = m_headAngles;
+	UpdateHandsEntity();
 }
 
 bool CVRManager::ConfigureEyeView(CViewSetup& view, int eye)
@@ -1134,6 +1164,10 @@ void CVRManager::Recenter()
 
 void CVRManager::DebugPose() const
 {
+	if ( C_EZ2VRHands* hands = GetHandsEntity() )
+		hands->PrintDebugPose();
+	else
+		Msg( "[EZ2VR] vr_hands loaded=0 rig=0 L1=0.000 L2=0.000 (entity not created)\n" );
 	uint32 width = 0, height = 0;
 	GetEyeRenderTargetSize(width, height);
 	Msg("[EZ2VR] Eye RT=%ux%u frame=%.3f ms FPS=%.1f (engine absolute frame time)\n",

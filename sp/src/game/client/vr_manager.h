@@ -8,6 +8,7 @@
 #include "mathlib/mathlib.h"
 
 class C_BaseAnimating;
+class C_EZ2VRHands;
 class CUserCmd;
 class ITexture;
 class IMaterial;
@@ -34,6 +35,7 @@ public:
 	bool BeginEyeRender( int eye );
 	void EndEyeRender();
 	bool ShouldHideFirstPersonBody() const;
+	bool ShouldHideFlatViewModel() const;
 	bool EnsureRenderTargets();
 	bool GetEyeRenderTargetSize( uint32& width, uint32& height ) const;
 	bool IsRenderingVREye() const { return m_bRenderingVREye; }
@@ -48,6 +50,7 @@ public:
 	void ClearMenuBackbuffer(IMatRenderContext& context) const;
 	void DrawHandDebug();
 	void ReleaseHandModels();
+	C_EZ2VRHands* GetHandsEntity() const;
 	bool ConfigureEyeView(CViewSetup& view, int eye);
 	bool CaptureEye( int eye, ICallQueue* callQueue, uint32 width, uint32 height, uint32 frame );
 	void QueueEyeQueueMarker( ICallQueue* callQueue, int eye, uint32 frame, EZ2VRCaptureQueueStage stage );
@@ -67,6 +70,7 @@ private:
 	void SetMenuOverlayMode(EZ2VR_MenuMode mode);
 	void ReleaseMenuClick();
 	void UpdateHandModels();
+	void UpdateHandsEntity();
 
 	bool m_connected = false;
 	bool m_hasReferencePose = false;

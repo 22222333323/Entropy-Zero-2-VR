@@ -55,6 +55,7 @@
 #include "client_virtualreality.h"
 #ifdef EZ2_VR
 #include "vr_manager.h"
+#include "vr_hands.h"
 #include "vr_weapon_showcase.h"
 #endif
 
@@ -1072,6 +1073,10 @@ void CViewRender::DrawViewModels( const CViewSetup &view, bool drawViewmodel )
 	g_pPortalRender->UpdateDepthDoublerTexture( view );
 #endif
 
+#ifdef EZ2_VR
+	if ( g_EZ2VRManager.ShouldHideFlatViewModel() )
+		drawViewmodel = false;
+#endif
 	bool bShouldDrawPlayerViewModel = ShouldDrawViewModel( drawViewmodel );
 	bool bShouldDrawToolViewModels = ToolsEnabled();
 
@@ -2257,6 +2262,7 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 		if ( bVREyePass )
 		{
 			g_EZ2VRManager.DrawHandDebug();
+			EZ2VR_DrawHandsDebug();
 			EZ2VR_DrawWeaponShowcaseAxes();
 		}
 #endif

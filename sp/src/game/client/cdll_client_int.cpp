@@ -88,6 +88,7 @@
 #include "toolframework_client.h"
 #include "hltvcamera.h"
 #ifdef EZ2_VR
+#include "vr_hands.h"
 #include "vr_manager.h"
 #endif
 #if defined( REPLAY_ENABLED )
@@ -1938,6 +1939,7 @@ void CHLClient::LevelShutdown( void )
 {
 #ifdef EZ2_VR
 	g_EZ2VRManager.ReleaseHandModels();
+	EZ2VR_ClearHands();
 #endif
 	// HACK: Bogus, but the logic is too complicated in the engine
 	if (!g_bLevelInitialized)
@@ -1972,6 +1974,9 @@ void CHLClient::LevelShutdown( void )
 
 	// Now do the post-entity shutdown of all systems
 	IGameSystem::LevelShutdownPostEntityAllSystems();
+#ifdef EZ2_VR
+	EZ2VR_ClearHands();
+#endif
 
 	view->LevelShutdown();
 	beams->ClearBeams();
