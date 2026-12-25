@@ -8,7 +8,6 @@
 #include "mathlib/mathlib.h"
 
 class C_BaseAnimating;
-class C_EZ2VRHands;
 class CUserCmd;
 class ITexture;
 class IMaterial;
@@ -50,7 +49,6 @@ public:
 	void ClearMenuBackbuffer(IMatRenderContext& context) const;
 	void DrawHandDebug();
 	void ReleaseHandModels();
-	C_EZ2VRHands* GetHandsEntity() const;
 	bool ConfigureEyeView(CViewSetup& view, int eye);
 	bool CaptureEye( int eye, ICallQueue* callQueue, uint32 width, uint32 height, uint32 frame );
 	void QueueEyeQueueMarker( ICallQueue* callQueue, int eye, uint32 frame, EZ2VRCaptureQueueStage stage );
@@ -61,6 +59,19 @@ public:
 	void ResetMapDiagnostics();
 	void LogRenderTargetInfo(const CViewSetup& view);
 	const Vector& GetHeadOrigin() const { return m_headOrigin; }
+	const QAngle& GetHeadAngles() const { return m_headAngles; }
+	void GetHeadVectors( Vector *forward, Vector *right, Vector *up ) const
+	{
+		AngleVectors( m_headAngles, forward, right, up );
+	}
+	float GetBodyYaw() const { return m_playspaceAngles.y; }
+	float GetHeadYaw() const { return m_locomotionYaw; }
+	const matrix3x4_t *GetHandWorld( int hand ) const
+	{
+		return hand >= 0 && hand < 2 && m_handValid[hand] ? &m_handWorld[hand] : nullptr;
+	}
+	void TriggerHaptic( int hand, float durationSec, float frequency, float amplitude ) const;
+	void TriggerVRKick();
 
 private:
 	bool ReadPose(float pose[12], int& valid) const;
@@ -70,9 +81,11 @@ private:
 	void SetMenuOverlayMode(EZ2VR_MenuMode mode);
 	void ReleaseMenuClick();
 	void UpdateHandModels();
-	void UpdateHandsEntity();
+	void UpdateOcclusionGuard( bool vrStereoActive );
 
 	bool m_connected = false;
+	bool m_savedOcclusionValid = false;
+	int m_savedOcclusion = 1;
 	bool m_hasReferencePose = false;
 	bool m_renderSizeLogged = false;
 	bool m_poseWaitFailedLogged = false;
@@ -100,6 +113,9 @@ private:
 	uint32 m_gameplayButtons = 0;
 	EZ2VR_MenuMode m_menuOverlayMode = EZ2VR_MENU_HIDDEN;
 	bool m_menuButtonHeld = false;
+	float m_menuPressTime = 0.0f;
+	bool m_menuLongPressFired = false;
+	float m_lastVRKickTime = -10.0f;
 	bool m_menuClickHeld = false;
 	bool m_blockFire = false;
 	void* m_menuClickWindow = nullptr;
@@ -145,6 +161,7 @@ private:
 	EZ2VR_SetAutoSubmitBackbufferFn m_setAutoSubmitBackbuffer = nullptr;
 	EZ2VR_GetLastErrorFn m_getLastError = nullptr;
 	EZ2VR_CaptureActiveRTFn m_captureActiveRT = nullptr;
+	EZ2VR_TriggerHapticFn m_triggerHaptic = nullptr;
 };
 
 extern CVRManager g_EZ2VRManager;

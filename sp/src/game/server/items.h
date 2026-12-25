@@ -77,6 +77,9 @@ public:
 	virtual void ItemTouch( CBaseEntity *pOther );
 	virtual void Materialize( void );
 	virtual bool MyTouch( CBasePlayer *pPlayer ) { return false; };
+#ifdef EZ2_VR
+	bool VRManualPickup( CBasePlayer *pPlayer );
+#endif
 
 	// Become touchable when we are at rest
 	virtual void OnEntityEvent( EntityEvent_t event, void *pEventData );

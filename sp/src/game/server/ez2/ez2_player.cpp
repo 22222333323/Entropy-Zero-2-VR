@@ -708,6 +708,9 @@ bool CEZ2_Player::HandleInteraction( int interactionType, void *data, CBaseComba
 				if (pHeldEntity == pGrenade)
 					ClearUseEntity();
 			}
+#ifdef EZ2_VR
+			EZ2VR_ForceDropHeldObjects( this, pGrenade );
+#endif
 		}
 
 		return true;

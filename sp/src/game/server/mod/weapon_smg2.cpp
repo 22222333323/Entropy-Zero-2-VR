@@ -6,6 +6,9 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_server_weapon.h"
+#endif
 #include "basehlcombatweapon.h"
 #include "npcevent.h"
 #include "basecombatcharacter.h"
@@ -62,6 +65,9 @@ public:
 	int		GetBurstSize(void) { return 3; };
 
 	bool	Reload( void );
+#ifdef EZ2_VR
+	void Precache() override;
+#endif
 
 	float	GetFireRate( void ) { return 0.02f; }
 	float	GetFullAutoFireRate( void ) { return weapon_smg2_altfire_rate.GetFloat(); }
@@ -266,6 +272,10 @@ Activity CWeaponSMG2::GetPrimaryAttackActivity( void )
 //-----------------------------------------------------------------------------
 bool CWeaponSMG2::Reload( void )
 {
+#ifdef EZ2_VR
+	if ( VRUpdateMagazineState( ToBasePlayer( GetOwner() ) ) )
+		return false;
+#endif
 	bool fRet;
 	float fCacheTime = m_flNextSecondaryAttack;
 
@@ -282,6 +292,14 @@ bool CWeaponSMG2::Reload( void )
 
 	return fRet;
 }
+
+#ifdef EZ2_VR
+void CWeaponSMG2::Precache()
+{
+	BaseClass::Precache();
+	EZ2VR_PrecacheReloadProps( GetClassname() );
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -376,6 +394,19 @@ void CWeaponSMG2::BurstAttack( int burstSize, float cycleRate, int spentAmmoModi
 	if (!pPlayer)
 		return;
 
+#ifdef EZ2_VR
+	Vector shotOrigin, shotForward;
+	const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( this, pPlayer, shotOrigin, shotForward );
+	const bool physical = VRUpdateMagazineState( pPlayer );
+	if ( aim == EZ2VR_AIM_BLOCKED || ( physical && aim != EZ2VR_AIM_TRACKED ) )
+		return;
+	if ( physical && !m_bVRChambered )
+	{
+		VRDryFire();
+		return;
+	}
+#endif
+
 	m_nShotsFired++;
 
 	// Send the animation early to properly handle recoil animation
@@ -426,6 +457,10 @@ void CWeaponSMG2::BurstAttack( int burstSize, float cycleRate, int spentAmmoModi
 			iBulletsToFire = m_iClip1;
 		m_iClip1 -= MIN(iBulletsToFire * spentAmmoModifier, m_iClip1);
 	}
+#ifdef EZ2_VR
+	if ( physical && iBulletsToFire > 0 )
+		VRFinishShot();
+#endif
 
 	m_iPrimaryAttacks++;
 	gamestats->Event_WeaponFired(pPlayer, true, GetClassname());
@@ -433,9 +468,23 @@ void CWeaponSMG2::BurstAttack( int burstSize, float cycleRate, int spentAmmoModi
 	// Fire the bullets
 	FireBulletsInfo_t info;
 	info.m_iShots = iBulletsToFire;
-	info.m_vecSrc = pPlayer->Weapon_ShootPosition();
-	info.m_vecDirShooting = pPlayer->GetAutoaimVector(AUTOAIM_SCALE_DEFAULT);
+#ifdef EZ2_VR
+	if ( aim == EZ2VR_AIM_TRACKED )
+	{
+		info.m_vecSrc = shotOrigin;
+		info.m_vecDirShooting = shotForward;
+	}
+	else
+#endif
+	{
+		info.m_vecSrc = pPlayer->Weapon_ShootPosition();
+		info.m_vecDirShooting = pPlayer->GetAutoaimVector(AUTOAIM_SCALE_DEFAULT);
+	}
 	info.m_vecSpread = GetOwner()->GetAttackSpread( this );
+#ifdef EZ2_VR
+	if ( aim == EZ2VR_AIM_TRACKED )
+		info.m_vecSpread *= GetVRRecoilMultiplier();
+#endif
 	info.m_flDistance = MAX_TRACE_LENGTH;
 	info.m_iAmmoType = m_iPrimaryAmmoType;
 	info.m_iTracerFreq = 1;
@@ -478,6 +527,9 @@ void CWeaponSMG2::ItemPostFrame(void)
 	CBasePlayer *pOwner = ToBasePlayer(GetOwner());
 	if (!pOwner)
 		return;
+#ifdef EZ2_VR
+	VRUpdateMagazineState( pOwner );
+#endif
 
 	UpdateAutoFire();
 

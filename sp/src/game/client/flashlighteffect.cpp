@@ -19,6 +19,10 @@
 #include "c_basehlplayer.h"
 #endif // HL2_CLIENT_DLL
 
+#ifdef EZ2_VR
+#include "vr_manager.h"
+#endif
+
 #if defined( _X360 )
 extern ConVar r_flashlightdepthres;
 #else
@@ -226,6 +230,13 @@ void CFlashlightEffect::UpdateLightNew(const Vector &vecPos, const Vector &vecFo
 	{
  		fov = r_nvgfov.GetFloat();
 		flashlightFar =  r_flashlightfar.GetFloat();
+#ifdef EZ2_VR
+		if ( g_EZ2VRManager.IsEnabled() )
+		{
+			fov = 148.0f;
+			flashlightFar = MAX( flashlightFar, 2200.0f );
+		}
+#endif
 	}
 	else if ( m_iFlashLightType == MUZZLEFLASH )
 	{
@@ -253,6 +264,10 @@ void CFlashlightEffect::UpdateLightNew(const Vector &vecPos, const Vector &vecFo
 
 	CTraceFilterSkipPlayerAndViewModel traceFilter;
 	float flOffsetY = r_flashlightoffsety.GetFloat();
+#ifdef EZ2_VR
+	if ( g_EZ2VRManager.IsEnabled() && m_iFlashLightType == NVG )
+		flOffsetY = 0.0f;
+#endif
 
 	if( r_swingflashlight.GetBool() )
 	{
@@ -421,6 +436,18 @@ void CFlashlightEffect::UpdateLightNew(const Vector &vecPos, const Vector &vecFo
 #endif
 	
 	state.m_Color[3] = r_flashlightambient.GetFloat();
+#ifdef EZ2_VR
+	if ( g_EZ2VRManager.IsEnabled() && m_iFlashLightType == NVG )
+	{
+		// High-output Gen-3 Combine Red NVG projected illumination for clear dark-room visibility in VR
+		state.m_fLinearAtten = MAX( state.m_fLinearAtten, 340.0f );
+		state.m_fConstantAtten = 0.0f;
+		state.m_Color[0] = 3.2f;
+		state.m_Color[1] = 1.25f;
+		state.m_Color[2] = 1.05f;
+		state.m_Color[3] = 0.20f;
+	}
+#endif
 	state.m_NearZ = r_flashlightnear.GetFloat() + m_flDistMod;	// Push near plane out so that we don't clip the world when the flashlight pulls back 
 	state.m_FarZ = flashlightFar;
 #ifdef EZ

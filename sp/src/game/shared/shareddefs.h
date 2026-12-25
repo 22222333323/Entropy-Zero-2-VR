@@ -701,6 +701,9 @@ enum FireBulletsFlags_t
 #ifdef MAPBASE
 	FIRE_BULLETS_NO_AUTO_GIB_TYPE = 0x10,		// Don't automatically add DMG_ALWAYSGIB or DMG_NEVERGIB if m_flDamage is set
 #endif
+#ifdef EZ2_VR
+	FIRE_BULLETS_TRACER_FROM_SOURCE = 0x20,		// The shot source is already the tracked muzzle.
+#endif
 };
 
 

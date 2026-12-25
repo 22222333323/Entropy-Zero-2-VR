@@ -14,6 +14,9 @@
 #include "hl2_playerlocaldata.h"
 #include "simtimer.h"
 #include "soundenvelope.h"
+#ifdef EZ2_VR
+#include "vr_hand_grab.h"
+#endif
 #ifdef EZ
 #include "ai_basenpc.h"
 #include "ai_condition.h"
@@ -224,6 +227,10 @@ public:
 	void CommanderUpdate();
 	void CommanderExecute( CommanderCommand_t command = CC_TOGGLE );
 	bool CommanderFindGoal( commandgoal_t *pGoal );
+#ifdef EZ2_VR
+	void VRExecuteSquadSend( const Vector &origin, const Vector &forward );
+	void VRExecuteSquadRecall();
+#endif
 	void NotifyFriendsOfDamage( CBaseEntity *pAttackerEntity );
 	CAI_BaseNPC *GetSquadCommandRepresentative();
 #ifdef EZ
@@ -406,6 +413,21 @@ public:
 
 	CSoundPatch *m_sndLeeches;
 	CSoundPatch *m_sndWaterSplashes;
+
+#ifdef EZ2_VR
+	VRHandState_t m_VRHands[2];
+	void SyncVRHandLocalData()
+	{
+		m_HL2Local.m_hVRHoveredLeft.Set( m_VRHands[HAND_LEFT].hHoveredEntity.Get() );
+		m_HL2Local.m_hVRHoveredRight.Set( m_VRHands[HAND_RIGHT].hHoveredEntity.Get() );
+		m_HL2Local.m_hVRHeldLeft.Set( m_VRHands[HAND_LEFT].hHeldEntity.Get() );
+		m_HL2Local.m_hVRHeldRight.Set( m_VRHands[HAND_RIGHT].hHeldEntity.Get() );
+		m_HL2Local.m_iVRHandStateLeft.Set( static_cast<int>( m_VRHands[HAND_LEFT].state ) );
+		m_HL2Local.m_iVRHandStateRight.Set( static_cast<int>( m_VRHands[HAND_RIGHT].state ) );
+	}
+	bool IsVRControllingTrain() const { return ( m_afPhysicsFlags & PFLAG_DIROVERRIDE ) != 0; }
+	void SetVRUsingFlag() { m_afPhysicsFlags |= PFLAG_USING; }
+#endif
 
 protected:
 	virtual void		PreThink( void );

@@ -5,6 +5,9 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_server_weapon.h"
+#endif
 #include "basehlcombatweapon.h"
 #include "npcevent.h"
 #include "basecombatcharacter.h"
@@ -212,6 +215,9 @@ void CWeaponSMG1::Precache( void )
 	UTIL_PrecacheOther("grenade_ar2");
 
 	BaseClass::Precache();
+#ifdef EZ2_VR
+	EZ2VR_PrecacheReloadProps( GetClassname() );
+#endif
 }
 
 //-----------------------------------------------------------------------------
@@ -402,6 +408,10 @@ Activity CWeaponSMG1::GetPrimaryAttackActivity( void )
 //-----------------------------------------------------------------------------
 bool CWeaponSMG1::Reload( void )
 {
+#ifdef EZ2_VR
+	if ( VRUpdateMagazineState( ToBasePlayer( GetOwner() ) ) )
+		return false;
+#endif
 	bool fRet;
 	float fCacheTime = m_flNextSecondaryAttack;
 
@@ -463,6 +473,18 @@ void CWeaponSMG1::SecondaryAttack( void )
 		return;
 	}
 
+	Vector vecSrc, vecThrow;
+#ifdef EZ2_VR
+	const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( this, pPlayer, vecSrc, vecThrow );
+	if ( aim == EZ2VR_AIM_BLOCKED )
+		return;
+	if ( aim == EZ2VR_AIM_STOCK )
+#endif
+	{
+		vecSrc = pPlayer->Weapon_ShootPosition();
+		AngleVectors( pPlayer->EyeAngles() + pPlayer->GetPunchAngle(), &vecThrow );
+	}
+
 	if( m_bInReload )
 		m_bInReload = false;
 
@@ -471,10 +493,6 @@ void CWeaponSMG1::SecondaryAttack( void )
 
 	pPlayer->RumbleEffect( RUMBLE_357, 0, RUMBLE_FLAGS_NONE );
 
-	Vector vecSrc = pPlayer->Weapon_ShootPosition();
-	Vector	vecThrow;
-	// Don't autoaim on grenade tosses
-	AngleVectors( pPlayer->EyeAngles() + pPlayer->GetPunchAngle(), &vecThrow );
 	VectorScale( vecThrow, 1000.0f, vecThrow );
 	
 	//Create the grenade
@@ -501,6 +519,10 @@ void CWeaponSMG1::SecondaryAttack( void )
 
 	// Decrease ammo
 	pPlayer->RemoveAmmo( 1, m_iSecondaryAmmoType );
+#ifdef EZ2_VR
+	if ( aim == EZ2VR_AIM_TRACKED )
+		VRBumpShotSerial();
+#endif
 
 	// Can shoot again immediately
 	m_flNextPrimaryAttack = gpGlobals->curtime + 0.5f;

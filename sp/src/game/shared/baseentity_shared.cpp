@@ -29,6 +29,9 @@
 	#include "player_pickup.h"
 	#include "waterbullet.h"
 	#include "func_break.h"
+#ifdef EZ2_VR
+	#include "vr_server_weapon.h"
+#endif
 
 #ifdef HL2MP
 	#include "te_hl2mp_shotgun_shot.h"
@@ -2012,7 +2015,12 @@ void CBaseEntity::FireBullets( const FireBulletsInfo_t &info )
 			if ( bDoServerEffects == true )
 			{
 				Vector vecTracerSrc = vec3_origin;
-				ComputeTracerStartPosition( info.m_vecSrc, &vecTracerSrc );
+#ifdef EZ2_VR
+				if ( info.m_nFlags & FIRE_BULLETS_TRACER_FROM_SOURCE )
+					vecTracerSrc = info.m_vecSrc;
+				else
+#endif
+					ComputeTracerStartPosition( info.m_vecSrc, &vecTracerSrc );
 
 				trace_t Tracer;
 				Tracer = tr;
@@ -2252,9 +2260,18 @@ void CBaseEntity::ComputeTracerStartPosition( const Vector &vecShotSrc, Vector *
 	
 	if ( IsPlayer() )
 	{
-		// adjust tracer position for player
-		Vector forward, right;
 		CBasePlayer *pPlayer = ToBasePlayer( this );
+		Vector forward, right;
+#if defined( GAME_DLL ) && defined( EZ2_VR )
+		Vector muzzle;
+		if ( EZ2VR_ResolveWeaponAim( pPlayer->GetActiveWeapon(), pPlayer, muzzle, forward ) == EZ2VR_AIM_TRACKED &&
+			muzzle.DistToSqr( vecShotSrc ) < Square( 0.1f ) )
+		{
+			*pVecTracerStart = vecShotSrc;
+			return;
+		}
+#endif
+		// adjust tracer position for player
 		pPlayer->EyeVectors( &forward, &right, NULL );
 		*pVecTracerStart = vecShotSrc + Vector ( 0 , 0 , -4 ) + right * 2 + forward * 16;
 	}

@@ -533,6 +533,9 @@ void CWeaponStunStick::Hit( trace_t &traceHit, Activity nHitActivity, bool bIsSe
 
 	// Apply an impact effect
 	ImpactEffect( traceHit );
+#ifdef EZ2_VR
+	VRBumpShotSerial();
+#endif
 }
 
 BEGIN_DATADESC( CWeaponStunStick )

@@ -19,6 +19,9 @@
 #include "weapon_hl2mpbasehlmpcombatweapon.h"
 #else
 #include "basehlcombatweapon_shared.h"
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+#include "vr_hand_grab.h"
+#endif
 #endif
 
 enum
@@ -92,6 +95,12 @@ public:
 	void				SatchelAttach( void );
 	bool				Deploy( void );
 	bool				Holster( CBaseCombatWeapon *pSwitchingTo = NULL );
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+	bool				VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action,
+		const Vector &origin, const QAngle &rotation, int rounds ) override;
+	bool				m_bVRCoverOpen;
+	float				m_flVRNextPlantTime;
+#endif
 
 
 	CWeapon_SLAM();

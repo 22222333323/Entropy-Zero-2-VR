@@ -15,6 +15,9 @@
 #if defined( CLIENT_DLL )
 #define CBaseHLCombatWeapon C_BaseHLCombatWeapon
 #endif
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+#include "vr_hand_grab.h"
+#endif
 
 #ifdef EZ
 
@@ -64,6 +67,12 @@ public:
 	static const	WeaponProficiencyInfo_t *GetDefaultProficiencyValues();
 
 	virtual void	ItemHolsterFrame( void );
+
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+	const EZ2VR_MagazineProfile *VRMagazineProfile( CBasePlayer *player );
+	virtual bool VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action, const Vector &origin,
+		const QAngle &rotation, int rounds ) { return false; }
+#endif
 
 #ifdef MAPBASE
 	virtual const char *GetViewModel( int viewmodelindex = 0 ) const;

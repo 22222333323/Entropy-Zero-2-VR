@@ -37,6 +37,14 @@ BEGIN_SEND_TABLE_NOBASE( CHL2PlayerLocalData, DT_HL2Local )
 	SendPropInt( SENDINFO( m_iTripmineCount ) ),
 	SendPropInt( SENDINFO( m_iDetonatableCount ) ),
 #endif
+#ifdef EZ2_VR
+	SendPropEHandle( SENDINFO( m_hVRHoveredLeft ) ),
+	SendPropEHandle( SENDINFO( m_hVRHoveredRight ) ),
+	SendPropEHandle( SENDINFO( m_hVRHeldLeft ) ),
+	SendPropEHandle( SENDINFO( m_hVRHeldRight ) ),
+	SendPropInt( SENDINFO( m_iVRHandStateLeft ), 4, SPROP_UNSIGNED ),
+	SendPropInt( SENDINFO( m_iVRHandStateRight ), 4, SPROP_UNSIGNED ),
+#endif
 END_SEND_TABLE()
 
 BEGIN_SIMPLE_DATADESC( CHL2PlayerLocalData )
@@ -74,6 +82,14 @@ CHL2PlayerLocalData::CHL2PlayerLocalData()
 	m_bDisplayReticle = false;
 #ifdef HL2_EPISODIC
 	m_flFlashBattery = 0.0f;
+#endif
+#ifdef EZ2_VR
+	m_hVRHoveredLeft.Set( NULL );
+	m_hVRHoveredRight.Set( NULL );
+	m_hVRHeldLeft.Set( NULL );
+	m_hVRHeldRight.Set( NULL );
+	m_iVRHandStateLeft = 0;
+	m_iVRHandStateRight = 0;
 #endif
 }
 

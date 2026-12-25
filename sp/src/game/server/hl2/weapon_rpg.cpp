@@ -5,6 +5,9 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_server_weapon.h"
+#endif
 #include "basehlcombatweapon.h"
 #include "basecombatcharacter.h"
 #include "movie_explosion.h"
@@ -728,6 +731,13 @@ CMissile *CMissile::Create( const Vector &vecOrigin, const QAngle &vecAngles, ed
 {
 	//CMissile *pMissile = (CMissile *)CreateEntityByName("rpg_missile" );
 	CMissile *pMissile = (CMissile *) CBaseEntity::Create( "rpg_missile", vecOrigin, vecAngles, CBaseEntity::Instance( pentOwner ) );
+#ifdef EZ2_VR
+	if ( !pMissile )
+	{
+		Warning( "Could not create rpg_missile.\n" );
+		return nullptr;
+	}
+#endif
 	pMissile->SetOwnerEntity( Instance( pentOwner ) );
 	pMissile->Spawn();
 	pMissile->AddEffects( EF_NOSHADOW );
@@ -1413,10 +1423,16 @@ BEGIN_DATADESC( CWeaponRPG )
 	DEFINE_FIELD( m_hLaserMuzzleSprite, FIELD_EHANDLE ),
 	DEFINE_FIELD( m_hLaserBeam,			FIELD_EHANDLE ),
 	DEFINE_FIELD( m_bHideGuiding,		FIELD_BOOLEAN ),
+#ifdef EZ2_VR
+	DEFINE_FIELD( m_bVRRocketLoaded, FIELD_BOOLEAN ),
+#endif
 
 END_DATADESC()
 
 IMPLEMENT_SERVERCLASS_ST(CWeaponRPG, DT_WeaponRPG)
+#ifdef EZ2_VR
+	SendPropBool( SENDINFO( m_bVRRocketLoaded ) ),
+#endif
 END_SEND_TABLE()
 
 LINK_ENTITY_TO_CLASS( weapon_rpg, CWeaponRPG );
@@ -1530,6 +1546,9 @@ void CWeaponRPG::Precache( void )
 	PrecacheModel( RPG_BEAM_SPRITE );
 
 	UTIL_PrecacheOther( "rpg_missile" );
+#ifdef EZ2_VR
+	EZ2VR_PrecacheReloadProps( GetClassname() );
+#endif
 }
 
 
@@ -1597,6 +1616,10 @@ void CWeaponRPG::Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatChara
 			VectorAngles( vecShootDir, vecAngles );
 
 			m_hMissile = CMissile::Create( muzzlePoint, vecAngles, GetOwner()->edict() );		
+#ifdef EZ2_VR
+			if ( !m_hMissile )
+				return;
+#endif
 			m_hMissile->m_hOwner = this;
 
 			// NPCs always get a grace period
@@ -1651,6 +1674,10 @@ void CWeaponRPG::Operator_ForceNPCFire( CBaseCombatCharacter *pOperator, bool bS
 	}
 
 	m_hMissile = CMissile::Create( muzzlePoint, angShootDir, pOperator->edict() );
+#ifdef EZ2_VR
+	if ( !m_hMissile )
+		return;
+#endif
 	m_hMissile->m_hOwner = this;
 
 	// NPCs always get a grace period
@@ -1675,11 +1702,40 @@ void CWeaponRPG::Operator_ForceNPCFire( CBaseCombatCharacter *pOperator, bool bS
 //-----------------------------------------------------------------------------
 bool CWeaponRPG::HasAnyAmmo( void )
 {
+#ifdef EZ2_VR
+	CBasePlayer *pVRPlayer = ToBasePlayer( GetOwner() );
+	if ( ( pVRPlayer && m_bVRRocketLoaded ) || VRMagazineProfile( pVRPlayer ) )
+		return true;
+#endif
 	if ( m_hMissile != NULL )
 		return true;
 
 	return BaseClass::HasAnyAmmo();
 }
+
+#ifdef EZ2_VR
+bool CWeaponRPG::HasAmmo()
+{
+	CBasePlayer *pVRPlayer = ToBasePlayer( GetOwner() );
+	return ( pVRPlayer && m_bVRRocketLoaded ) || VRMagazineProfile( pVRPlayer ) || BaseClass::HasAmmo();
+}
+
+bool CWeaponRPG::VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action,
+	const Vector &origin, const QAngle &rotation, int rounds )
+{
+	if ( !VRMagazineProfile( &player ) || player.GetActiveWeapon() != this || m_bVRRocketLoaded || rounds != 1 ||
+		( action != EZ2VR_CHECK_INSERT && action != EZ2VR_INSERT_MAG ) )
+		return false;
+	if ( action == EZ2VR_INSERT_MAG )
+	{
+		m_bVRRocketLoaded = true;
+		WeaponSound( RELOAD );
+		VREmitEvent( EZ2VR_EVENT_MAG_INSERT );
+		VRSetPhysState( true, true, true, -1.0f, false, EZ2VR_IsWeaponTwoHanded( this ), false );
+	}
+	return true;
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -1707,25 +1763,35 @@ void CWeaponRPG::PrimaryAttack( void )
 	if ( GetActivity() == ACT_VM_RELOAD )
 		return;
 
-	Vector vecOrigin;
-	Vector vecForward;
-
-	m_flNextPrimaryAttack = gpGlobals->curtime + 0.5f;
-
 	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
 	
 	if ( pOwner == NULL )
 		return;
 
-	Vector	vForward, vRight, vUp;
-
-	pOwner->EyeVectors( &vForward, &vRight, &vUp );
-
-	Vector	muzzlePoint = pOwner->Weapon_ShootPosition() + vForward * 12.0f + vRight * 6.0f + vUp * -3.0f;
+	Vector muzzlePoint, vForward;
+#ifdef EZ2_VR
+	const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( this, pOwner, muzzlePoint, vForward );
+	const bool physical = VRMagazineProfile( pOwner ) != nullptr;
+	if ( aim == EZ2VR_AIM_BLOCKED ||
+		( physical && ( !m_bVRRocketLoaded || aim != EZ2VR_AIM_TRACKED ) ) ||
+		( aim == EZ2VR_AIM_TRACKED && !m_bVRRocketLoaded && pOwner->GetAmmoCount( m_iPrimaryAmmoType ) <= 0 ) )
+		return;
+	if ( aim == EZ2VR_AIM_STOCK )
+#endif
+	{
+		Vector vRight, vUp;
+		pOwner->EyeVectors( &vForward, &vRight, &vUp );
+		muzzlePoint = pOwner->Weapon_ShootPosition() + vForward * 12.0f + vRight * 6.0f + vUp * -3.0f;
+	}
+	m_flNextPrimaryAttack = gpGlobals->curtime + 0.5f;
 
 	QAngle vecAngles;
 	VectorAngles( vForward, vecAngles );
 	m_hMissile = CMissile::Create( muzzlePoint, vecAngles, GetOwner()->edict() );
+#ifdef EZ2_VR
+	if ( !m_hMissile )
+		return;
+#endif
 
 	m_hMissile->m_hOwner = this;
 
@@ -1738,7 +1804,15 @@ void CWeaponRPG::PrimaryAttack( void )
 		m_hMissile->SetGracePeriod( 0.3 );
 	}
 
-	DecrementAmmo( GetOwner() );
+#ifdef EZ2_VR
+	if ( m_bVRRocketLoaded )
+	{
+		m_bVRRocketLoaded = false;
+		VRBumpShotSerial();
+	}
+	else
+#endif
+		DecrementAmmo( GetOwner() );
 
 	// Register a muzzleflash for the AI
 	pOwner->SetMuzzleFlashTime( gpGlobals->curtime + 0.5 );
@@ -1841,9 +1915,37 @@ bool CWeaponRPG::Lower( void )
 //-----------------------------------------------------------------------------
 void CWeaponRPG::ItemPostFrame( void )
 {
+#ifdef EZ2_VR
+	CBasePlayer *pPlayer = ToBasePlayer( GetOwner() );
+	const bool physical = VRMagazineProfile( pPlayer ) != nullptr;
+	const bool twoHanded = physical && EZ2VR_IsWeaponTwoHanded( this );
+	VRSetPhysState( physical, m_bVRRocketLoaded, m_bVRRocketLoaded, -1.0f, false, twoHanded, false );
+	if ( pPlayer && ( physical || m_bVRRocketLoaded ) )
+	{
+		if ( ( pPlayer->m_nButtons & IN_ATTACK ) && m_flNextPrimaryAttack <= gpGlobals->curtime && !m_hMissile )
+		{
+			if ( m_bVRRocketLoaded )
+				PrimaryAttack();
+			else
+			{
+				Vector origin, forward;
+				if ( EZ2VR_ResolveWeaponAim( this, pPlayer, origin, forward ) == EZ2VR_AIM_TRACKED )
+				{
+					WeaponSound( EMPTY );
+					m_flNextPrimaryAttack = gpGlobals->curtime + 0.2f;
+				}
+			}
+		}
+		else
+			WeaponIdle();
+	}
+	else
+		BaseClass::ItemPostFrame();
+#else
 	BaseClass::ItemPostFrame();
 
 	CBasePlayer *pPlayer = ToBasePlayer( GetOwner() );
+#endif
 	
 	if ( pPlayer == NULL )
 		return;
@@ -2041,14 +2143,17 @@ void CWeaponRPG::UpdateLaserPosition( Vector vecMuzzlePos, Vector vecEndPos )
 
 		vecMuzzlePos = pPlayer->Weapon_ShootPosition();
 		Vector	forward;
-
-		if( g_pGameRules->GetAutoAimMode() == AUTOAIM_ON_CONSOLE )
+#ifdef EZ2_VR
+		const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( this, pPlayer, vecMuzzlePos, forward );
+		if ( aim == EZ2VR_AIM_BLOCKED )
+			return;
+		if ( aim == EZ2VR_AIM_STOCK )
+#endif
 		{
-			forward = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );	
-		}
-		else
-		{
-			pPlayer->EyeVectors( &forward );
+			if ( g_pGameRules->GetAutoAimMode() == AUTOAIM_ON_CONSOLE )
+				forward = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+			else
+				pPlayer->EyeVectors( &forward );
 		}
 
 		vecEndPos = vecMuzzlePos + ( forward * MAX_TRACE_LENGTH );
@@ -2124,6 +2229,10 @@ void CWeaponRPG::NotifyRocketDied( void )
 bool CWeaponRPG::Reload( void )
 {
 	CBaseCombatCharacter *pOwner = GetOwner();
+#ifdef EZ2_VR
+	if ( VRMagazineProfile( ToBasePlayer( pOwner ) ) )
+		return false;
+#endif
 	
 	if ( pOwner == NULL )
 		return false;

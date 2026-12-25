@@ -1,8 +1,9 @@
 #include "cbase.h"
 #ifdef EZ2_VR
 #include "vr_manager.h"
+#include "vr_weapon_system.h"
 #include "vr_hands.h"
-#include "vr_weapon_showcase.h"
+#include "vr_hud.h"
 #include "baseclientrendertargets.h"
 #include "cdll_client_int.h"
 #include "ienginevgui.h"
@@ -56,6 +57,10 @@ namespace
 	ConVar ez2vr_hand_debug_scale("ez2vr_hand_debug_scale", "1.0", FCVAR_ARCHIVE, "Scale of the VR debug model.", true, 0.01f, true, 10.0f);
 	ConVar ez2vr_hand_debug_axes("ez2vr_hand_debug_axes", "0", FCVAR_ARCHIVE, "Draw Stage 3 tracked-hand coordinate axes in VR.");
 	ConVar ez2vr_hide_flat_viewmodel("ez2vr_hide_flat_viewmodel", "1", FCVAR_ARCHIVE, "Hide the flat first-person viewmodel while VR is active.");
+	ConVar ez2vr_nearz("ez2vr_nearz", "2.2", FCVAR_ARCHIVE, "Near clip distance in VR eyes (inches) to prevent corner wall clipping.", true, 1.0f, true, 7.0f);
+	ConVar ez2vr_disable_occlusion("ez2vr_disable_occlusion", "1", FCVAR_ARCHIVE, "Disable Source symmetric-FOV software r_occlusion during VR stereo rendering to prevent corner wall unloading.");
+	ConVar ez2vr_kick_on_y("ez2vr_kick_on_y", "1", FCVAR_ARCHIVE, "Quick-tap Left Y in-game to perform Combine Kick (hold Left Y to open Pause Menu).");
+	ConVar ez2vr_kick_hold_menu_time("ez2vr_kick_hold_menu_time", "0.35", FCVAR_ARCHIVE, "Seconds to hold Left Y to open the pause menu when ez2vr_kick_on_y is enabled.", true, 0.15f, true, 1.0f);
 	std::atomic<uint32> s_captureQueueDebugLogCount(0);
 
 	bool IsMainMenu()
@@ -186,6 +191,7 @@ void CVRManager::Init()
 		reinterpret_cast<EZ2VR_SetAutoSubmitBackbufferFn>(GetProcAddress(d3d9, "EZ2VR_SetAutoSubmitBackbuffer"));
 	m_getLastError = reinterpret_cast<EZ2VR_GetLastErrorFn>(GetProcAddress(d3d9, "EZ2VR_GetLastError"));
 	m_captureActiveRT = reinterpret_cast<EZ2VR_CaptureActiveRTFn>(GetProcAddress(d3d9, "EZ2VR_CaptureActiveRT"));
+	m_triggerHaptic = reinterpret_cast<EZ2VR_TriggerHapticFn>(GetProcAddress(d3d9, "EZ2VR_TriggerHaptic"));
 
 	const uint32 bridgeVersion = getBridgeVersion ? getBridgeVersion() : 0;
 	m_connected = bridgeVersion == EZ2VR_BRIDGE_VERSION && m_isActive && m_getRecommendedRenderTargetSize
@@ -216,6 +222,40 @@ bool CVRManager::IsEnabled() const
 	return m_connected && m_isActive && m_isActive() && ez2vr_enabled.GetBool();
 }
 
+void CVRManager::TriggerHaptic( int hand, float durationSec, float frequency, float amplitude ) const
+{
+	if ( m_connected && m_triggerHaptic && IsEnabled() && hand >= 0 && hand < 2 )
+		m_triggerHaptic( hand, durationSec, frequency, amplitude );
+}
+
+void CVRManager::TriggerVRKick()
+{
+	if ( !IsEnabled() || IsMenuVisible() || IsMainMenu() || !HasWorldScene() )
+		return;
+	const float now = gpGlobals->realtime;
+	if ( now - m_lastVRKickTime < 0.90f )
+		return;
+	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
+	if ( !player || !player->IsAlive() || player->GetVehicle() )
+		return;
+
+	m_lastVRKickTime = now;
+	const QAngle kickAng( clamp( m_headAngles.x, -55.0f, 25.0f ), m_headAngles.y, 0.0f );
+	Vector kickDir;
+	AngleVectors( kickAng, &kickDir );
+	VectorNormalize( kickDir );
+
+	char cmdBuf[128];
+	V_snprintf( cmdBuf, sizeof( cmdBuf ), "ez2vr_kick %.2f %.2f %.2f %.4f %.4f %.4f",
+		m_headOrigin.x, m_headOrigin.y, m_headOrigin.z,
+		kickDir.x, kickDir.y, kickDir.z );
+	engine->ServerCmd( cmdBuf );
+
+	EZ2VR_TriggerKickVisual();
+	TriggerHaptic( 0, 0.055f, 105.0f, 0.45f );
+	TriggerHaptic( 1, 0.055f, 105.0f, 0.45f );
+}
+
 bool CVRManager::IsMenuVisible() const
 {
 	return IsMainMenu() || engine->IsDrawingLoadingImage() || (enginevgui && enginevgui->IsGameUIVisible());
@@ -227,6 +267,7 @@ void CVRManager::ClearMenuBackbuffer(IMatRenderContext& context) const
 	const int key = keyed ? EZ2VR_MENU_KEY_RB : 0;
 	context.ClearColor4ub(key, 0, key, 255);
 	context.ClearBuffers(true, false, false);
+	context.ClearColor4ub(0, 0, 0, 255);
 	// Match the clear to its Present, not the main thread's latest GameUI state.
 	if (ICallQueue* queue = context.GetCallQueue())
 		queue->QueueCall(m_markMenuBackbuffer, keyed ? 1 : 0);
@@ -279,17 +320,61 @@ void CVRManager::UpdateMenuFrame()
 
 	m_setAutoSubmitBackbuffer(ez2vr_enabled.GetBool() ? 1 : 0);
 	const bool enabled = IsEnabled();
+	if (!enabled)
+		UpdateOcclusionGuard(false);
 	const bool wasMenuVisible = enabled && IsMenuVisible();
 	EZ2VR_InputState state = {};
 	if (enabled)
 		m_getInputState(&state);
 
 	const bool menuHeld = state.inputActive && (state.buttons & EZ2VR_MENU);
-	const bool toggleMenu = menuHeld && !m_menuButtonHeld && !IsMainMenu() && HasWorldScene();
+	const bool prevMenuHeld = m_menuButtonHeld;
 	if (state.inputActive || !enabled)
 		m_menuButtonHeld = menuHeld;
-	if (toggleMenu)
-		engine->ExecuteClientCmd(wasMenuVisible ? "gameui_hide" : "gameui_activate");
+
+	if (!IsMainMenu() && HasWorldScene() && enabled)
+	{
+		if (wasMenuVisible)
+		{
+			// When pause menu is open, any fresh Left Y press closes it immediately
+			if (menuHeld && !prevMenuHeld)
+			{
+				m_menuLongPressFired = true;
+				engine->ExecuteClientCmd("gameui_hide");
+			}
+			else if (!menuHeld)
+			{
+				m_menuLongPressFired = false;
+			}
+		}
+		else if (ez2vr_kick_on_y.GetBool())
+		{
+			// In-game: quick tap Left Y (< 0.35s) triggers Combine Kick; hold Left Y opens Pause Menu!
+			if (menuHeld && !prevMenuHeld)
+			{
+				m_menuPressTime = gpGlobals->realtime;
+				m_menuLongPressFired = false;
+			}
+			else if (menuHeld && !m_menuLongPressFired &&
+				(gpGlobals->realtime - m_menuPressTime) >= ez2vr_kick_hold_menu_time.GetFloat())
+			{
+				m_menuLongPressFired = true;
+				engine->ExecuteClientCmd("gameui_activate");
+			}
+			else if (!menuHeld && prevMenuHeld && !m_menuLongPressFired)
+			{
+				TriggerVRKick();
+			}
+		}
+		else if (menuHeld && !prevMenuHeld)
+		{
+			engine->ExecuteClientCmd("gameui_activate");
+		}
+	}
+	else if (!menuHeld)
+	{
+		m_menuLongPressFired = false;
+	}
 
 	const bool menuVisible = enabled && IsMenuVisible();
 	const bool overlayActive = menuVisible && ez2vr_menu_3d.GetBool();
@@ -401,12 +486,33 @@ void CVRManager::UpdateMenuFrame()
 		ReleaseMenuClick();
 }
 
+void CVRManager::UpdateOcclusionGuard(bool vrStereoActive)
+{
+	ConVarRef occlusion("r_occlusion");
+	if (!occlusion.IsValid())
+		return;
+	if (vrStereoActive && ez2vr_disable_occlusion.GetBool())
+	{
+		if (!m_savedOcclusionValid)
+		{
+			m_savedOcclusion = occlusion.GetInt();
+			m_savedOcclusionValid = true;
+		}
+		if (occlusion.GetInt() != 0)
+			occlusion.SetValue(0);
+	}
+	else if (m_savedOcclusionValid)
+	{
+		occlusion.SetValue(m_savedOcclusion);
+		m_savedOcclusionValid = false;
+	}
+}
+
 void CVRManager::Shutdown()
 {
+	UpdateOcclusionGuard(false);
 	ReleaseMenuClick();
 	ReleaseHandModels();
-	EZ2VR_ClearHands();
-	EZ2VR_ClearWeaponShowcase();
 	if (m_connected)
 	{
 		SetMenuOverlayMode(EZ2VR_MENU_HIDDEN);
@@ -437,6 +543,11 @@ void CVRManager::ApplyControllerInput(CUserCmd& cmd, float frameTime, bool activ
 	if (SuppressMenuInput(cmd) || !IsEnabled())
 	{
 		m_gameplayInputActive = false;
+		EZ2VR_CancelWeaponWheel();
+		EZ2VR_CancelSquadCommand();
+		EZ2VR_UpdateWeaponSupportInput( cmd, nullptr );
+		EZ2VR_PublishHands( cmd.command_number, nullptr );
+		EZ2VR_PublishWeaponCommand( cmd, false );
 		return;
 	}
 
@@ -444,6 +555,11 @@ void CVRManager::ApplyControllerInput(CUserCmd& cmd, float frameTime, bool activ
 	if (!active || !m_getInputState(&state) || !state.inputActive)
 	{
 		m_gameplayInputActive = false;
+		EZ2VR_CancelWeaponWheel();
+		EZ2VR_CancelSquadCommand();
+		EZ2VR_UpdateWeaponSupportInput( cmd, nullptr );
+		EZ2VR_PublishHands( cmd.command_number, nullptr );
+		EZ2VR_PublishWeaponCommand( cmd, false );
 		return;
 	}
 
@@ -514,10 +630,40 @@ void CVRManager::ApplyControllerInput(CUserCmd& cmd, float frameTime, bool activ
 
 	const uint32 pressed = state.buttons & ~m_gameplayButtons;
 	m_gameplayButtons = state.buttons;
-	if (pressed & EZ2VR_FLASHLIGHT)
-		engine->ClientCmd_Unrestricted("impulse 100");
-	if (pressed & EZ2VR_WEAPON_NEXT)
+	const bool nextPressed = ( pressed & EZ2VR_WEAPON_NEXT ) != 0;
+	const bool wheel = EZ2VR_UpdateWeaponWheel( cmd, ( state.buttons & EZ2VR_WEAPON_NEXT ) != 0, nextPressed );
+	if ( !wheel && nextPressed )
 		engine->ClientCmd_Unrestricted("invnext");
+
+	// Left X: quick tap (< 0.22s) toggles Flashlight; hold (>= 0.22s) activates VR Squad Command laser!
+	const int offhand = 1 - EZ2VR_WeaponHand();
+	const bool offhandTriggerNow = ( offhand == 0 ) ? ( state.leftTrigger > 0.5f )
+		: ( state.rightTrigger > 0.5f || ( state.buttons & EZ2VR_FIRE ) != 0 );
+	const bool squadCmd = !wheel && EZ2VR_UpdateSquadCommand(
+		( state.buttons & EZ2VR_FLASHLIGHT ) != 0,
+		( pressed & EZ2VR_FLASHLIGHT ) != 0,
+		offhandTriggerNow );
+	if ( wheel )
+		EZ2VR_CancelSquadCommand();
+
+	EZ2VR_InputState filteredState = state;
+	if ( squadCmd )
+	{
+		// Suppress off-hand trigger world +use / underbarrel grenade while aiming squad command laser!
+		if ( offhand == 0 )
+			filteredState.leftTrigger = 0.0f;
+		else
+		{
+			filteredState.rightTrigger = 0.0f;
+			filteredState.buttons &= ~EZ2VR_FIRE;
+			cmd.buttons &= ~IN_ATTACK;
+		}
+	}
+
+	const EZ2VR_InputState *handInput = wheel ? nullptr : &filteredState;
+	const int supportGrip = EZ2VR_UpdateWeaponSupportInput( cmd, handInput );
+	EZ2VR_PublishHands( cmd.command_number, handInput, supportGrip );
+	EZ2VR_PublishWeaponCommand( cmd, !wheel );
 }
 
 void CVRManager::ReleaseHandModels()
@@ -536,7 +682,7 @@ void CVRManager::ReleaseHandModels()
 void CVRManager::UpdateHandModels()
 {
 	const char* name = ez2vr_hand_debug_model.GetString();
-	const bool drawModels = ez2vr_hand_debug.GetBool() && !(IsEnabled() && EZ2VR_AreArmsEnabled());
+	const bool drawModels = ez2vr_hand_debug.GetBool();
 	if (!drawModels || !*name)
 	{
 		if (!m_handModelName.IsEmpty())
@@ -598,13 +744,15 @@ void CVRManager::UpdateHandModels()
 
 void CVRManager::DrawHandDebug()
 {
-	const bool drawModels = ez2vr_hand_debug.GetBool() && !(IsEnabled() && EZ2VR_AreArmsEnabled());
+	const bool drawModels = ez2vr_hand_debug.GetBool();
 	const bool drawAxes = ez2vr_hand_debug_axes.GetBool();
 	if (!m_bRenderingVREye || (!drawModels && !drawAxes))
 		return;
 
 	C_BaseAnimating::AutoAllowBoneAccess boneAccess(true, false);
 	const Color axisColors[] = { Color(255, 0, 0, 255), Color(0, 255, 0, 255), Color(0, 96, 255, 255) };
+	C_BasePlayer *player = C_BasePlayer::GetLocalPlayer();
+	const int weaponHand = player && EZ2VR_ReplacesWeaponViewModel( player->GetActiveWeapon() ) ? EZ2VR_WeaponHand() : -1;
 	for (int hand = 0; hand < 2; ++hand)
 	{
 		if (!m_handValid[hand])
@@ -614,7 +762,8 @@ void CVRManager::DrawHandDebug()
 		QAngle angles;
 		MatrixAngles(transform, angles, origin);
 		C_BaseAnimating* entity = drawModels ? m_handModels[hand].Get() : nullptr;
-		if (drawModels && (!entity || !entity->DrawModel(STUDIO_RENDER)))
+		const bool hideHandModel = ( hand == weaponHand ) || EZ2VR_IsHandMeshHidden( hand );
+		if (drawModels && !hideHandModel && (!entity || !entity->DrawModel(STUDIO_RENDER)))
 		{
 			const float s = ez2vr_hand_debug_scale.GetFloat();
 			RenderBox(origin, angles, Vector(-s, -s, -s), Vector(s, s, s), Color(96, 96, 96, 255), true);
@@ -645,26 +794,11 @@ bool CVRManager::ShouldHideFlatViewModel() const
 	return IsEnabled() && ez2vr_hide_flat_viewmodel.GetBool();
 }
 
-C_EZ2VRHands* CVRManager::GetHandsEntity() const
-{
-	return EZ2VR_GetHands();
-}
-
-void CVRManager::UpdateHandsEntity()
-{
-	if ( IsEnabled() && EZ2VR_AreArmsEnabled() && !IsMainMenu() && !engine->IsDrawingLoadingImage() )
-	{
-		EZ2VR_InputState input = {};
-		if ( m_getInputState )
-			m_getInputState( &input );
-		EZ2VR_UpdateHands( m_headWorldMatrix, m_handWorld, m_handValid, input );
-	}
-}
-
 bool CVRManager::BeginEyeRender(int eye)
 {
 	if (m_bRenderingVREye || eye < 0 || eye > 1)
 		return false;
+	UpdateOcclusionGuard(true);
 	m_bRenderingVREye = true;
 	m_currentEye = eye;
 	return true;
@@ -795,6 +929,7 @@ void CVRManager::ApplyTracking(CViewSetup& view)
 	int validPose = 0;
 	if (!ReadPose(m_pose, validPose) || validPose == 0)
 	{
+		EZ2VR_UpdateTrackedWeapon( nullptr );
 		if (!m_poseUnavailableLogged)
 		{
 			Warning("[EZ2VR] No valid HMD pose (WaitGetPoses=%d, pose query valid=%d); "
@@ -875,13 +1010,14 @@ void CVRManager::ApplyTracking(CViewSetup& view)
 	}
 	if (!IsMainMenu())
 		UpdateHandModels();
+	const int weaponHand = EZ2VR_WeaponHand();
+	EZ2VR_UpdateTrackedWeapon( m_handValid[weaponHand] ? &m_handWorld[weaponHand] : nullptr );
 
 	if (!applyHeadPose)
 	{
 		QAngle relativeAngles;
 		MatrixAngles(matHmdRelative, relativeAngles);
 		m_locomotionYaw = m_playspaceAngles.y + relativeAngles.y;
-		UpdateHandsEntity();
 		return;
 	}
 	ConcatTransforms(matPlayspace, matHmdRelative, m_headWorldMatrix);
@@ -889,7 +1025,6 @@ void CVRManager::ApplyTracking(CViewSetup& view)
 	m_locomotionYaw = m_headAngles.y;
 	view.origin = m_headOrigin;
 	view.angles = m_headAngles;
-	UpdateHandsEntity();
 }
 
 bool CVRManager::ConfigureEyeView(CViewSetup& view, int eye)
@@ -926,6 +1061,7 @@ bool CVRManager::ConfigureEyeView(CViewSetup& view, int eye)
 	view.m_nUnscaledHeight = m_eyeHeight;
 	view.m_flAspectRatio = static_cast<float>(m_eyeWidth) / m_eyeHeight;
 	view.m_eStereoEye = STEREO_EYE_MONO;
+	view.zNear = clamp(ez2vr_nearz.GetFloat(), 1.0f, 7.0f);
 	const bool configured = CreateEyeProjection(view, eye);
 	m_debugEyeViews[eye] = view;
 	m_debugEyeViewValid[eye] = configured;
@@ -1164,10 +1300,6 @@ void CVRManager::Recenter()
 
 void CVRManager::DebugPose() const
 {
-	if ( C_EZ2VRHands* hands = GetHandsEntity() )
-		hands->PrintDebugPose();
-	else
-		Msg( "[EZ2VR] vr_hands loaded=0 rig=0 L1=0.000 L2=0.000 (entity not created)\n" );
 	uint32 width = 0, height = 0;
 	GetEyeRenderTargetSize(width, height);
 	Msg("[EZ2VR] Eye RT=%ux%u frame=%.3f ms FPS=%.1f (engine absolute frame time)\n",
@@ -1363,5 +1495,10 @@ CON_COMMAND(ez2vr_debug_pose, "Print the raw OpenVR and converted Source HMD pos
 CON_COMMAND(ez2vr_log_pose_delta, "Log converted HMD yaw, pitch, and roll deltas")
 {
 	g_EZ2VRManager.StartPoseDeltaLogging();
+}
+
+CON_COMMAND(ez2vr_trigger_kick, "Trigger Bad Cop's Combine Kick along the VR HMD look direction")
+{
+	g_EZ2VRManager.TriggerVRKick();
 }
 #endif

@@ -51,4 +51,8 @@ public:
 
 extern IViewEffects *vieweffects;
 
+#ifdef EZ2_VR
+void EZ2VR_GetStereoFadeColor( unsigned char ( &color )[4] );
+#endif
+
 #endif // IVIEWEFFECTS_H

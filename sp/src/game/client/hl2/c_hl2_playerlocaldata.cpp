@@ -34,6 +34,14 @@ BEGIN_RECV_TABLE_NOBASE( C_HL2PlayerLocalData, DT_HL2Local )
 	RecvPropInt( RECVINFO( m_iTripmineCount ) ),
 	RecvPropInt( RECVINFO( m_iDetonatableCount ) ),
 #endif
+#ifdef EZ2_VR
+	RecvPropEHandle( RECVINFO( m_hVRHoveredLeft ) ),
+	RecvPropEHandle( RECVINFO( m_hVRHoveredRight ) ),
+	RecvPropEHandle( RECVINFO( m_hVRHeldLeft ) ),
+	RecvPropEHandle( RECVINFO( m_hVRHeldRight ) ),
+	RecvPropInt( RECVINFO( m_iVRHandStateLeft ) ),
+	RecvPropInt( RECVINFO( m_iVRHandStateRight ) ),
+#endif
 END_RECV_TABLE()
 
 BEGIN_PREDICTION_DATA_NO_BASE( C_HL2PlayerLocalData )
@@ -52,6 +60,14 @@ C_HL2PlayerLocalData::C_HL2PlayerLocalData()
 #ifdef HL2_EPISODIC
 	m_flFlashBattery = 0.0f;
 	m_vecLocatorOrigin = vec3_origin;
+#endif
+#ifdef EZ2_VR
+	m_hVRHoveredLeft = NULL;
+	m_hVRHoveredRight = NULL;
+	m_hVRHeldLeft = NULL;
+	m_hVRHeldRight = NULL;
+	m_iVRHandStateLeft = 0;
+	m_iVRHandStateRight = 0;
 #endif
 }
 

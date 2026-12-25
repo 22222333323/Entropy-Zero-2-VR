@@ -5,6 +5,10 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_hand_grab.h"
+#include "vr_server_weapon.h"
+#endif
 #include "player.h"
 #include "gamerules.h"
 #include "soundenvelope.h"
@@ -473,6 +477,7 @@ BEGIN_SIMPLE_DATADESC( game_shadowcontrol_params_t )
 
 END_DATADESC()
 
+#ifndef EZ2_VR
 //-----------------------------------------------------------------------------
 class CGrabController : public IMotionEvent
 {
@@ -550,6 +555,7 @@ private:
 
 	friend class CWeaponPhysCannon;
 };
+#endif
 
 BEGIN_SIMPLE_DATADESC( CGrabController )
 
@@ -603,6 +609,17 @@ CGrabController::CGrabController( void )
 #endif
 #ifdef MAPBASE
 	m_bDontUseListMass = false;
+#endif
+#ifdef EZ2_VR
+	m_controller = NULL;
+	m_bVRHandGrab = false;
+	m_bVRUseTargetOverride = false;
+	SetIdentityMatrix( m_vrHandToProp );
+	m_vrHandPos.Init();
+	m_vrHandAng.Init();
+	m_vrOverridePos.Init();
+	m_vrOverrideAng.Init();
+	m_vrAttachOffsetLen = 0.0f;
 #endif
 }
 
@@ -939,9 +956,76 @@ void CGrabController::DetachEntity( bool bClearVelocity )
 	}
 
 	m_attachedEntity = NULL;
+#ifdef EZ2_VR
+	m_bVRHandGrab = false;
+	m_bVRUseTargetOverride = false;
+	if ( m_controller && physenv )
+	{
+		physenv->DestroyMotionController( m_controller );
+	}
+	m_controller = NULL;
+#else
 	physenv->DestroyMotionController( m_controller );
 	m_controller = NULL;
+#endif
 }
+
+#ifdef EZ2_VR
+void CGrabController::SetVRHandGrabAnchor( const Vector &handPos, const QAngle &handAng )
+{
+	m_bVRHandGrab = true;
+	m_bVRUseTargetOverride = false;
+	m_vrHandPos = handPos;
+	m_vrHandAng = handAng;
+	SetIdentityMatrix( m_vrHandToProp );
+	m_vrAttachOffsetLen = 0.0f;
+
+	CBaseEntity *pEntity = GetAttached();
+	IPhysicsObject *pPhys = pEntity ? pEntity->VPhysicsGetObject() : nullptr;
+	if ( pEntity && pPhys )
+	{
+		Vector propPos;
+		QAngle propAng;
+		pPhys->GetPosition( &propPos, &propAng );
+		matrix3x4_t handWorld, worldToHand, propWorld;
+		AngleMatrix( handAng, handPos, handWorld );
+		AngleMatrix( propAng, propPos, propWorld );
+		MatrixInvert( handWorld, worldToHand );
+		ConcatTransforms( worldToHand, propWorld, m_vrHandToProp );
+		m_vrAttachOffsetLen = ( pEntity->GetAbsOrigin() - handPos ).Length();
+
+		m_shadow.maxSpeed = 400.0f;
+		m_shadow.maxDampSpeed = 400.0f;
+		m_shadow.maxAngular = 720.0f;
+		m_shadow.maxDampAngular = 720.0f;
+		m_shadow.dampFactor = 0.85f;
+		m_shadow.teleportDistance = 0.0f;
+		SetTargetPosition( propPos, propAng );
+	}
+}
+
+void CGrabController::SetVRHandTransform( const Vector &handPos, const QAngle &handAng )
+{
+	m_vrHandPos = handPos;
+	m_vrHandAng = handAng;
+	m_bVRUseTargetOverride = false;
+}
+
+void CGrabController::SetVRTargetOverride( const Vector &targetPos, const QAngle &targetAng )
+{
+	m_bVRUseTargetOverride = true;
+	m_vrOverridePos = targetPos;
+	m_vrOverrideAng = targetAng;
+}
+
+void CGrabController::GetVRTargetPose( Vector &outPos, QAngle &outAng ) const
+{
+	matrix3x4_t handWorld, targetWorld;
+	AngleMatrix( m_vrHandAng, m_vrHandPos, handWorld );
+	ConcatTransforms( handWorld, m_vrHandToProp, targetWorld );
+	MatrixAngles( targetWorld, outAng, outPos );
+}
+#endif
 
 static bool InContactWithHeavyObject( IPhysicsObject *pObject, float heavyMass )
 {
@@ -1400,7 +1484,7 @@ protected:
 	bool	CanPickupObject( CBaseEntity *pTarget );
 	void	CheckForTarget( void );
 	FindObjectResult_t		FindObject( void );
-	void					FindObjectTrace( CBasePlayer *pPlayer, trace_t *pTraceResult );
+	bool					FindObjectTrace( CBasePlayer *pPlayer, trace_t *pTraceResult, Vector &start, Vector &forward );
 	CBaseEntity *MegaPhysCannonFindObjectInCone( const Vector &vecOrigin, const Vector &vecDir, float flCone, float flCombineBallCone, bool bOnlyCombineBalls );
 	CBaseEntity *FindObjectInCone( const Vector &vecOrigin, const Vector &vecDir, float flCone );
 	bool	AttachObject( CBaseEntity *pObject, const Vector &vPosition );
@@ -2282,12 +2366,20 @@ void CWeaponPhysCannon::PrimaryAttack( void )
 	if ( pOwner == NULL )
 		return;
 
+	Vector start, forward;
+#ifdef EZ2_VR
+	const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( this, pOwner, start, forward );
+	if ( aim == EZ2VR_AIM_BLOCKED )
+		return;
+	if ( aim == EZ2VR_AIM_STOCK )
+#endif
+	{
+		start = pOwner->Weapon_ShootPosition();
+		pOwner->EyeVectors( &forward );
+	}
+
 	if( m_bActive )
 	{
-		// Punch the object being held!!
-		Vector forward;
-		pOwner->EyeVectors( &forward );
-
 		// Validate the item is within punt range
 		CBaseEntity *pHeld = m_grabController.GetAttached();
 		Assert( pHeld != NULL );
@@ -2317,13 +2409,9 @@ void CWeaponPhysCannon::PrimaryAttack( void )
 	// If not active, just issue a physics punch in the world.
 	m_flNextPrimaryAttack = gpGlobals->curtime + 0.5f;
 
-	Vector forward;
-	pOwner->EyeVectors( &forward );
-
 	// NOTE: Notice we're *not* using the mega tracelength here
 	// when you have the mega cannon. Punting has shorter range.
-	Vector start, end;
-	start = pOwner->Weapon_ShootPosition();
+	Vector end;
 	float flPuntDistance = physcannon_tracelength.GetFloat();
 	VectorMA( start, flPuntDistance, forward, end );
 
@@ -2658,17 +2746,26 @@ bool CWeaponPhysCannon::AttachObject( CBaseEntity *pObject, const Vector &vPosit
 	return true;
 }
 
-void CWeaponPhysCannon::FindObjectTrace( CBasePlayer *pPlayer, trace_t *pTraceResult )
+bool CWeaponPhysCannon::FindObjectTrace( CBasePlayer *pPlayer, trace_t *pTraceResult, Vector &start, Vector &forward )
 {
-	Vector forward;
-	pPlayer->EyeVectors( &forward );
+	bool useAutoAim = true;
+#ifdef EZ2_VR
+	const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( this, pPlayer, start, forward );
+	if ( aim == EZ2VR_AIM_BLOCKED )
+		return false;
+	useAutoAim = aim == EZ2VR_AIM_STOCK;
+#endif
+	if ( useAutoAim )
+	{
+		start = pPlayer->Weapon_ShootPosition();
+		pPlayer->EyeVectors( &forward );
+	}
 
 	// Setup our positions
-	Vector	start = pPlayer->Weapon_ShootPosition();
 	float	testLength = TraceLength() * 4.0f;
 	Vector	end = start + forward * testLength;
 
-	if( IsMegaPhysCannon() && hl2_episodic.GetBool() )
+	if( useAutoAim && IsMegaPhysCannon() && hl2_episodic.GetBool() )
 	{
 		Vector vecAutoAimDir = pPlayer->GetAutoaimVector( 1.0f, testLength );
 		end = start + vecAutoAimDir * testLength;
@@ -2682,6 +2779,7 @@ void CWeaponPhysCannon::FindObjectTrace( CBasePlayer *pPlayer, trace_t *pTraceRe
 	{
 		UTIL_PhyscannonTraceHull( start, end, -Vector(4,4,4), Vector(4,4,4), pPlayer, pTraceResult );
 	}
+	return true;
 }
 
 
@@ -2694,7 +2792,9 @@ CWeaponPhysCannon::FindObjectResult_t CWeaponPhysCannon::FindObject( void )
 		return OBJECT_NOT_FOUND;
 	
 	trace_t tr;
-	FindObjectTrace( pPlayer, &tr );
+	Vector start, forward;
+	if ( !FindObjectTrace( pPlayer, &tr, start, forward ) )
+		return OBJECT_NOT_FOUND;
 	CBaseEntity *pEntity = tr.m_pEnt ? tr.m_pEnt->GetRootMoveParent() : NULL;
 	bool	bAttach = false;
 	bool	bPull = false;
@@ -2713,11 +2813,6 @@ CWeaponPhysCannon::FindObjectResult_t CWeaponPhysCannon::FindObject( void )
 		}
 	}
 	
-	Vector forward;
-	pPlayer->EyeVectors( &forward );
-
-	// Setup our positions
-	Vector	start = pPlayer->Weapon_ShootPosition();
 	float	testLength = TraceLength() * 4.0f;
 
 	// Find anything within a general cone in front
@@ -2924,9 +3019,49 @@ CBaseEntity *CWeaponPhysCannon::FindObjectInCone( const Vector &vecOrigin, const
 
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
-bool CGrabController::UpdateObject( CBasePlayer *pPlayer, float flError )
+bool CGrabController::UpdateObject( CBasePlayer *pPlayer, float flError
+#ifdef EZ2_VR
+	, const Vector *vrOrigin, const Vector *vrForward
+#endif
+)
 {
  	CBaseEntity *pEntity = GetAttached();
+#ifdef EZ2_VR
+	if ( m_bVRHandGrab )
+	{
+		if ( !pEntity || pEntity->IsMarkedForDeletion() || pEntity->IsEffectActive( EF_NODRAW ) ||
+			pEntity->GetMoveParent() != NULL || pPlayer->GetGroundEntity() == pEntity )
+		{
+			return false;
+		}
+		IPhysicsObject *pPhys = pEntity->VPhysicsGetObject();
+		if ( !pPhys || !pPhys->IsMoveable() )
+		{
+			return false;
+		}
+		Vector targetPos;
+		QAngle targetAng;
+		if ( m_bVRUseTargetOverride )
+		{
+			targetPos = m_vrOverridePos;
+			targetAng = m_vrOverrideAng;
+		}
+		else
+		{
+			GetVRTargetPose( targetPos, targetAng );
+		}
+		const float breakDist = flError > 0.0f ? flError : 48.0f;
+		Vector currentPos;
+		pPhys->GetPosition( &currentPos, NULL );
+		if ( currentPos.DistToSqr( targetPos ) > Square( breakDist ) ||
+			m_vrHandPos.DistToSqr( pEntity->GetAbsOrigin() ) > Square( breakDist + m_vrAttachOffsetLen ) )
+		{
+			return false;
+		}
+		SetTargetPosition( targetPos, targetAng );
+		return true;
+	}
+#endif
 	if ( !pEntity || ComputeError() > flError || pPlayer->GetGroundEntity() == pEntity || !pEntity->VPhysicsGetObject() )
 	{
 		return false;
@@ -2939,13 +3074,22 @@ bool CGrabController::UpdateObject( CBasePlayer *pPlayer, float flError )
 		return false;
 	}
 
-	Vector forward, right, up;
+	Vector start = pPlayer->Weapon_ShootPosition();
+	Vector forward;
 	QAngle playerAngles = pPlayer->EyeAngles();
-	AngleVectors( playerAngles, &forward, &right, &up );
+#ifdef EZ2_VR
+	if ( vrOrigin && vrForward )
+	{
+		start = *vrOrigin;
+		forward = *vrForward;
+	}
+	else
+#endif
+		AngleVectors( playerAngles, &forward );
 
 	if ( HL2GameRules()->MegaPhyscannonActive() )
 	{
-		Vector los = ( pEntity->WorldSpaceCenter() - pPlayer->Weapon_ShootPosition() );
+		Vector los = ( pEntity->WorldSpaceCenter() - start );
 		VectorNormalize( los );
 
 		float flDot = DotProduct( los, forward );
@@ -2979,7 +3123,6 @@ bool CGrabController::UpdateObject( CBasePlayer *pPlayer, float flError )
 	// Add the prop's distance offset
 	distance += m_flDistanceOffset;
 
-	Vector start = pPlayer->Weapon_ShootPosition();
 	Vector end = start + ( forward * distance );
 
 	trace_t	tr;
@@ -3053,6 +3196,21 @@ void CWeaponPhysCannon::UpdateObject( void )
 	Assert( pPlayer );
 
 	float flError = IsMegaPhysCannon() ? 18 : 12;
+#ifdef EZ2_VR
+	Vector start, forward;
+	const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( this, pPlayer, start, forward );
+	if ( aim == EZ2VR_AIM_BLOCKED )
+	{
+		DetachObject();
+		return;
+	}
+	if ( aim == EZ2VR_AIM_TRACKED )
+	{
+		if ( !m_grabController.UpdateObject( pPlayer, flError, &start, &forward ) )
+			DetachObject();
+		return;
+	}
+#endif
 	if ( !m_grabController.UpdateObject( pPlayer, flError ) )
 	{
 		DetachObject();
@@ -3182,7 +3340,9 @@ void CWeaponPhysCannon::CheckForTarget( void )
 		return;
 
 	trace_t	tr;
-	FindObjectTrace( pOwner, &tr );
+	Vector start, forward;
+	if ( !FindObjectTrace( pOwner, &tr, start, forward ) )
+		return;
 
 	if ( ( tr.fraction != 1.0f ) && ( tr.m_pEnt != NULL ) )
 	{
@@ -4774,6 +4934,9 @@ CBaseEntity *PhysCannonGetHeldEntity( CBaseCombatWeapon *pActiveWeapon )
 
 CBaseEntity *GetPlayerHeldEntity( CBasePlayer *pPlayer )
 {
+	if ( !pPlayer )
+		return NULL;
+
 	CBaseEntity *pObject = NULL;
 	CPlayerPickupController *pPlayerPickupController = (CPlayerPickupController *)(pPlayer->GetUseEntity());
 
@@ -4781,6 +4944,13 @@ CBaseEntity *GetPlayerHeldEntity( CBasePlayer *pPlayer )
 	{
 		pObject = pPlayerPickupController->GetGrabController().GetAttached();
 	}
+
+#ifdef EZ2_VR
+	if ( !pObject )
+	{
+		pObject = EZ2VR_GetPlayerHeldEntity( pPlayer );
+	}
+#endif
 
 	return pObject;
 }

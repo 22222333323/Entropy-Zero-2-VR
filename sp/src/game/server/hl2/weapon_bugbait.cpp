@@ -6,6 +6,9 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_server_weapon.h"
+#endif
 #include "basehlcombatweapon.h"
 #include "engine/IEngineSound.h"
 #include "npcevent.h"
@@ -68,6 +71,11 @@ protected:
 	bool		m_bRedraw;
 	bool		m_bEmitSpores;
 	EHANDLE		m_hSporeTrail;
+#ifdef EZ2_VR
+	int			m_iVRThrowAim = EZ2VR_AIM_STOCK;
+	Vector		m_vecVRThrowOrigin = vec3_origin;
+	Vector		m_vecVRThrowVelocity = vec3_origin;
+#endif
 };
 
 IMPLEMENT_SERVERCLASS_ST(CWeaponBugBait, DT_WeaponBugBait)
@@ -84,6 +92,11 @@ BEGIN_DATADESC( CWeaponBugBait )
 	DEFINE_FIELD( m_bRedraw,			FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_bEmitSpores,		FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_bDrawBackFinished,	FIELD_BOOLEAN ),
+#ifdef EZ2_VR
+	DEFINE_FIELD( m_iVRThrowAim, FIELD_INTEGER ),
+	DEFINE_FIELD( m_vecVRThrowOrigin, FIELD_POSITION_VECTOR ),
+	DEFINE_FIELD( m_vecVRThrowVelocity, FIELD_VECTOR ),
+#endif
 
 	DEFINE_FUNCTION( BugbaitStickyTouch ),
 
@@ -247,6 +260,9 @@ void CWeaponBugBait::PrimaryAttack( void )
 	if ( pPlayer == NULL )
 		return;
 
+#ifdef EZ2_VR
+	m_iVRThrowAim = EZ2VR_AIM_STOCK;
+#endif
 	SendWeaponAnim( ACT_VM_HAULBACK );
 	
 	m_flTimeWeaponIdle		= FLT_MAX;
@@ -298,7 +314,22 @@ void CWeaponBugBait::ThrowGrenade( CBasePlayer *pPlayer )
 	vThrowPos += vRight * 12.0f;
 
 	pPlayer->GetVelocity( &vThrowVel, NULL );
-	vThrowVel += vForward * 1000;
+#ifdef EZ2_VR
+	if ( m_iVRThrowAim == EZ2VR_AIM_TRACKED )
+	{
+		trace_t spawnTrace;
+		const Vector extent( 4, 4, 4 );
+		UTIL_TraceHull( pPlayer->EyePosition(), m_vecVRThrowOrigin, -extent, extent,
+			pPlayer->PhysicsSolidMaskForEntity(), pPlayer, pPlayer->GetCollisionGroup(), &spawnTrace );
+		vThrowPos = spawnTrace.endpos;
+		vThrowVel += m_vecVRThrowVelocity;
+	}
+	else
+#endif
+		vThrowVel += vForward * 1000;
+#ifdef EZ2_VR
+	m_iVRThrowAim = EZ2VR_AIM_STOCK;
+#endif
 
 	CGrenadeBugBait *pGrenade = BugBaitGrenade_Create( vThrowPos, vec3_angle, vThrowVel, QAngle(600,random->RandomInt(-1200,1200),0), pPlayer );
 
@@ -385,11 +416,28 @@ void CWeaponBugBait::ItemPostFrame( void )
 #endif
 
 	// See if we're cocked and ready to throw
+#ifdef EZ2_VR
+	if ( m_flNextPrimaryAttack == FLT_MAX && ( pOwner->GetButtonReleased() & IN_ATTACK ) )
+	{
+		Vector forward;
+		m_iVRThrowAim = EZ2VR_ResolveWeaponAim( this, pOwner, m_vecVRThrowOrigin, forward, &m_vecVRThrowVelocity );
+	}
+#endif
 	if ( m_bDrawBackFinished )
 	{
 		if ( ( pOwner->m_nButtons & IN_ATTACK ) == false )
 		{
-			SendWeaponAnim( ACT_VM_THROW );
+#ifdef EZ2_VR
+			if ( m_iVRThrowAim == EZ2VR_AIM_BLOCKED )
+			{
+				DevWarning( "VR bugbait throw canceled: invalid release pose.\n" );
+				SendWeaponAnim( ACT_VM_DRAW );
+				m_flTimeWeaponIdle = gpGlobals->curtime + SequenceDuration();
+				m_iVRThrowAim = EZ2VR_AIM_STOCK;
+			}
+			else
+#endif
+				SendWeaponAnim( ACT_VM_THROW );
 			m_flNextPrimaryAttack  = gpGlobals->curtime + SequenceDuration();
 			m_bDrawBackFinished = false;
 		}

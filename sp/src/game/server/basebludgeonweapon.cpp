@@ -7,6 +7,9 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_server_weapon.h"
+#endif
 #include "basehlcombatweapon.h"
 #include "player.h"
 #include "gamerules.h"
@@ -41,6 +44,110 @@ END_DATADESC()
 
 static const Vector g_bludgeonMins(-BLUDGEON_HULL_DIM,-BLUDGEON_HULL_DIM,-BLUDGEON_HULL_DIM);
 static const Vector g_bludgeonMaxs(BLUDGEON_HULL_DIM,BLUDGEON_HULL_DIM,BLUDGEON_HULL_DIM);
+
+#ifdef EZ2_VR
+namespace
+{
+	constexpr float kSwingSpeed = VR_MELEE_SWING_SPEED;
+	constexpr float kSwingResetSpeed = 55.0f;
+}
+
+bool CBaseHLBludgeonWeapon::VRPerformVelocitySweep( CBasePlayer *player )
+{
+	if ( !player || ( !FClassnameIs( this, "weapon_stunstick" ) && !FClassnameIs( this, "weapon_crowbar" ) ) )
+	{
+		m_bVRHasLastTip = false;
+		return false;
+	}
+
+	Vector gripPos, forward, velocity;
+	if ( EZ2VR_ResolveWeaponAim( this, player, gripPos, forward, &velocity ) != EZ2VR_AIM_TRACKED )
+	{
+		m_bVRHasLastTip = false;
+		return false;
+	}
+
+	const float dt = gpGlobals->curtime - m_flVRLastSweepSample;
+	m_flVRLastSweepSample = gpGlobals->curtime;
+	if ( dt < 0.0f || dt > 0.1f )
+		m_bVRHasLastTip = false;
+
+	const float batonLen = FClassnameIs( this, "weapon_stunstick" ) ? 28.0f : 26.0f;
+	const Vector tipPos = gripPos + forward * batonLen;
+	const float swingSpeed = velocity.Length();
+	bool didHit = false;
+
+	if ( m_bVRHasLastTip && swingSpeed > VR_MELEE_SWING_SPEED && gpGlobals->curtime >= m_flVRNextSweepHit )
+	{
+		trace_t tr;
+		const Vector tipHullMin( -4.0f, -4.0f, -4.0f );
+		const Vector tipHullMax( 4.0f, 4.0f, 4.0f );
+		UTIL_TraceHull( m_vecVRLastTipPos, tipPos, tipHullMin, tipHullMax, MASK_SHOT_HULL, player, COLLISION_GROUP_NONE, &tr );
+		if ( tr.fraction >= 1.0f )
+		{
+			const Vector shaftMin( -3.0f, -3.0f, -3.0f );
+			const Vector shaftMax( 3.0f, 3.0f, 3.0f );
+			UTIL_TraceHull( gripPos, tipPos, shaftMin, shaftMax, MASK_SHOT_HULL, player, COLLISION_GROUP_NONE, &tr );
+		}
+
+		if ( tr.fraction < 1.0f && tr.m_pEnt && tr.m_pEnt != player )
+		{
+			const Activity hitAct = GetPrimaryAttackActivity();
+			if ( tr.m_pEnt->IsWorld() )
+				WeaponSound( MELEE_HIT_WORLD );
+			else
+				WeaponSound( MELEE_HIT );
+
+			if ( IPhysicsObject *pHitPhys = tr.m_pEnt->VPhysicsGetObject() )
+			{
+				if ( pHitPhys->IsMoveable() )
+				{
+					Vector dir = velocity;
+					VectorNormalize( dir );
+					const float impulseMag = clamp( swingSpeed * 18.0f, 1500.0f, 6500.0f );
+					pHitPhys->ApplyForceOffset( dir * impulseMag, tr.endpos );
+				}
+			}
+
+			Hit( tr, hitAct, false );
+			VRBumpShotSerial();
+			m_iPrimaryAttacks++;
+			gamestats->Event_WeaponFired( player, true, GetClassname() );
+			m_flVRNextSweepHit = gpGlobals->curtime + 0.22f;
+			m_flNextPrimaryAttack = gpGlobals->curtime + 0.25f;
+			m_bVRMotionArmed = false;
+			didHit = true;
+		}
+	}
+
+	m_vecVRLastTipPos = tipPos;
+	m_bVRHasLastTip = true;
+	return didHit;
+}
+
+bool CBaseHLBludgeonWeapon::VRDetectSwing( CBasePlayer *player )
+{
+	Vector origin, forward, velocity;
+	if ( ( !FClassnameIs( this, "weapon_crowbar" ) && !FClassnameIs( this, "weapon_stunstick" ) ) ||
+		EZ2VR_ResolveWeaponAim( this, player, origin, forward, &velocity ) != EZ2VR_AIM_TRACKED )
+	{
+		m_bVRMotionArmed = false;
+		return false;
+	}
+
+	const float elapsed = gpGlobals->curtime - m_flVRLastMotionSample;
+	m_flVRLastMotionSample = gpGlobals->curtime;
+	if ( elapsed < 0.0f || elapsed > 2.0f * gpGlobals->interval_per_tick )
+		m_bVRMotionArmed = false;
+	const float speedSquared = velocity.LengthSqr();
+	if ( speedSquared <= Square( kSwingResetSpeed ) )
+		m_bVRMotionArmed = true;
+	if ( !m_bVRMotionArmed || speedSquared < Square( kSwingSpeed ) )
+		return false;
+	m_bVRMotionArmed = false;
+	return true;
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Constructor
@@ -105,6 +212,11 @@ void CBaseHLBludgeonWeapon::ItemPostFrame( void )
 	if ( pOwner == NULL )
 		return;
 
+#ifdef EZ2_VR
+	if ( !( pOwner->m_nButtons & IN_ATTACK2 ) && VRPerformVelocitySweep( pOwner ) )
+		return;
+	const bool motionSwing = VRDetectSwing( pOwner ) && !( pOwner->m_nButtons & IN_ATTACK2 );
+#endif
 #ifdef MAPBASE
 	if (pOwner->HasSpawnFlags( SF_PLAYER_SUPPRESS_FIRING ))
 	{
@@ -121,7 +233,11 @@ void CBaseHLBludgeonWeapon::ItemPostFrame( void )
 	}
 	else
 #endif
-	if ( (pOwner->m_nButtons & IN_ATTACK) && (m_flNextPrimaryAttack <= gpGlobals->curtime) )
+	if ( ( ( pOwner->m_nButtons & IN_ATTACK )
+#ifdef EZ2_VR
+		|| motionSwing
+#endif
+		) && m_flNextPrimaryAttack <= gpGlobals->curtime )
 	{
 		PrimaryAttack();
 	} 
@@ -211,6 +327,9 @@ void CBaseHLBludgeonWeapon::Hit( trace_t &traceHit, Activity nHitActivity, bool 
 
 	// Apply an impact effect
 	ImpactEffect( traceHit );
+#ifdef EZ2_VR
+	VRBumpShotSerial();
+#endif
 }
 
 Activity CBaseHLBludgeonWeapon::ChooseIntersectionPointAndActivity( trace_t &hitTrace, const Vector &mins, const Vector &maxs, CBasePlayer *pOwner )
@@ -330,12 +449,24 @@ void CBaseHLBludgeonWeapon::Swing( int bIsSecondary )
 	if ( !pOwner )
 		return;
 
+	Vector swingStart, forward;
+#ifdef EZ2_VR
+	Vector handVelocity;
+	const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( this, pOwner, swingStart, forward, &handVelocity );
+	if ( aim == EZ2VR_AIM_BLOCKED )
+		return;
+	if ( aim == EZ2VR_AIM_TRACKED && handVelocity.LengthSqr() >= Square( kSwingSpeed ) )
+	{
+		forward = handVelocity;
+		VectorNormalize( forward );
+	}
+	if ( aim == EZ2VR_AIM_STOCK )
+#endif
+	{
+		swingStart = pOwner->Weapon_ShootPosition();
+		forward = pOwner->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT, GetRange() );
+	}
 	pOwner->RumbleEffect( RUMBLE_CROWBAR_SWING, 0, RUMBLE_FLAG_RESTART );
-
-	Vector swingStart = pOwner->Weapon_ShootPosition( );
-	Vector forward;
-
-	forward = pOwner->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT, GetRange() );
 
 	Vector swingEnd = swingStart + forward * GetRange();
 	UTIL_TraceLine( swingStart, swingEnd, MASK_SHOT_HULL, pOwner, COLLISION_GROUP_NONE, &traceHit );

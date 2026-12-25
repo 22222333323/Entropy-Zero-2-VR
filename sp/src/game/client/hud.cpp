@@ -11,6 +11,9 @@
 // implementation of CHud class
 //
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_hud.h"
+#endif
 #include "hud_macros.h"
 #include "history_resource.h"
 #include "iinput.h"
@@ -290,6 +293,10 @@ void CHudElement::SetHiddenBits( int iBits )
 //-----------------------------------------------------------------------------
 bool CHudElement::ShouldDraw( void )
 {
+#ifdef EZ2_VR
+	if ( EZ2VR_HidesHudElement( GetName() ) )
+		return false;
+#endif
 	bool bShouldDraw = ( !gHUD.IsHidden( m_iHiddenBits ) );
 
 	if ( bShouldDraw )

@@ -5,6 +5,9 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_server_weapon.h"
+#endif
 #include "basehlcombatweapon.h"
 #include "player.h"
 #include "gamerules.h"
@@ -57,6 +60,10 @@ public:
 	bool	Reload( void );
 
 	bool	ShouldDisplayHUDHint() { return true; }
+#ifdef EZ2_VR
+	bool VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action, const Vector &origin,
+		const QAngle &rotation, int rounds ) override;
+#endif
 
 private:
 	void	ThrowGrenade( CBasePlayer *pPlayer );
@@ -69,6 +76,13 @@ private:
 	
 	int		m_AttackPaused;
 	bool	m_fDrawbackFinished;
+#ifdef EZ2_VR
+	int		m_iVRThrowAim = EZ2VR_AIM_STOCK;
+	Vector	m_vecVRThrowOrigin = vec3_origin;
+	Vector	m_vecVRThrowVelocity = vec3_origin;
+	bool	m_bVRPinPulled = false;
+	float	m_flVRDryClickTime = 0.0f;
+#endif
 
 	DECLARE_ACTTABLE();
 
@@ -80,6 +94,12 @@ BEGIN_DATADESC( CWeaponFrag )
 	DEFINE_FIELD( m_bRedraw, FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_AttackPaused, FIELD_INTEGER ),
 	DEFINE_FIELD( m_fDrawbackFinished, FIELD_BOOLEAN ),
+#ifdef EZ2_VR
+	DEFINE_FIELD( m_iVRThrowAim, FIELD_INTEGER ),
+	DEFINE_FIELD( m_vecVRThrowOrigin, FIELD_POSITION_VECTOR ),
+	DEFINE_FIELD( m_vecVRThrowVelocity, FIELD_VECTOR ),
+	DEFINE_FIELD( m_bVRPinPulled, FIELD_BOOLEAN ),
+#endif
 END_DATADESC()
 
 acttable_t	CWeaponFrag::m_acttable[] = 
@@ -137,6 +157,11 @@ void CWeaponFrag::Precache( void )
 //-----------------------------------------------------------------------------
 bool CWeaponFrag::Deploy( void )
 {
+#ifdef EZ2_VR
+	m_iVRThrowAim = EZ2VR_AIM_STOCK;
+	m_bVRPinPulled = false;
+	m_flVRDryClickTime = 0.0f;
+#endif
 	m_bRedraw = false;
 	m_fDrawbackFinished = false;
 
@@ -149,11 +174,31 @@ bool CWeaponFrag::Deploy( void )
 //-----------------------------------------------------------------------------
 bool CWeaponFrag::Holster( CBaseCombatWeapon *pSwitchingTo )
 {
+#ifdef EZ2_VR
+	m_bVRPinPulled = false;
+	VRSetPhysState( false, false, false, -1.0f );
+#endif
 	m_bRedraw = false;
 	m_fDrawbackFinished = false;
 
 	return BaseClass::Holster( pSwitchingTo );
 }
+
+#ifdef EZ2_VR
+bool CWeaponFrag::VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action,
+	const Vector &origin, const QAngle &rotation, int rounds )
+{
+	if ( !VRMagazineProfile( &player ) || player.GetActiveWeapon() != this )
+		return false;
+	if ( action != EZ2VR_PIN_PULL || m_bVRPinPulled || !HasPrimaryAmmo() )
+		return false;
+	m_bVRPinPulled = true;
+	WeaponSound( SPECIAL1 );
+	VREmitEvent( EZ2VR_EVENT_PIN_PULL );
+	VRSetPhysState( true, false, true, 1.0f );
+	return true;
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -303,6 +348,9 @@ void CWeaponFrag::PrimaryAttack( void )
 		return;
 
 	// Note that this is a primary attack and prepare the grenade attack to pause.
+#ifdef EZ2_VR
+	m_iVRThrowAim = EZ2VR_AIM_STOCK;
+#endif
 	m_AttackPaused = GRENADE_PAUSED_PRIMARY;
 	SendWeaponAnim( ACT_VM_PULLBACK_HIGH );
 	
@@ -332,6 +380,70 @@ void CWeaponFrag::DecrementAmmo( CBaseCombatCharacter *pOwner )
 //-----------------------------------------------------------------------------
 void CWeaponFrag::ItemPostFrame( void )
 {
+#ifdef EZ2_VR
+	CBasePlayer *pPlayer = ToBasePlayer( GetOwner() );
+	if ( pPlayer && VRMagazineProfile( pPlayer ) )
+	{
+		const bool hasAmmo = HasPrimaryAmmo();
+		const float pinPull = m_bVRPinPulled ? 1.0f : MAX( 0.0f, EZ2VR_GetWeaponRackTravel( this ) );
+		VRSetPhysState( true, !m_bVRPinPulled && hasAmmo, m_bVRPinPulled, pinPull );
+		if ( !hasAmmo )
+		{
+			m_bVRPinPulled = false;
+			m_AttackPaused = GRENADE_PAUSED_NO;
+			m_bRedraw = false;
+		}
+		else if ( m_bVRPinPulled )
+		{
+			if ( ( pPlayer->m_nButtons & ( IN_ATTACK | IN_ATTACK2 ) ) && m_AttackPaused == GRENADE_PAUSED_NO &&
+				m_flNextPrimaryAttack <= gpGlobals->curtime )
+			{
+				m_AttackPaused = GRENADE_PAUSED_PRIMARY;
+			}
+			else if ( m_AttackPaused == GRENADE_PAUSED_PRIMARY && !( pPlayer->m_nButtons & ( IN_ATTACK | IN_ATTACK2 ) ) )
+			{
+				Vector forward;
+				m_iVRThrowAim = EZ2VR_ResolveWeaponAim( this, pPlayer, m_vecVRThrowOrigin, forward, &m_vecVRThrowVelocity );
+				m_AttackPaused = GRENADE_PAUSED_NO;
+				if ( m_iVRThrowAim == EZ2VR_AIM_TRACKED )
+				{
+					if ( m_vecVRThrowVelocity.LengthSqr() < Square( 60.0f ) )
+						m_vecVRThrowVelocity += forward * 300.0f;
+					ThrowGrenade( pPlayer );
+					DecrementAmmo( pPlayer );
+					m_bVRPinPulled = false;
+					m_bRedraw = false;
+					m_fDrawbackFinished = false;
+					m_flNextPrimaryAttack = gpGlobals->curtime + 0.5f;
+					m_flNextSecondaryAttack = gpGlobals->curtime + 0.5f;
+					VRBumpShotSerial();
+					VRSetPhysState( true, HasPrimaryAmmo(), false, 0.0f );
+					if ( !HasPrimaryAmmo() )
+						pPlayer->SwitchToNextBestWeapon( this );
+				}
+				else
+				{
+					m_iVRThrowAim = EZ2VR_AIM_STOCK;
+				}
+			}
+		}
+		else if ( ( pPlayer->m_afButtonPressed & ( IN_ATTACK | IN_ATTACK2 ) ) && gpGlobals->curtime >= m_flVRDryClickTime )
+		{
+			WeaponSound( EMPTY );
+			m_flVRDryClickTime = gpGlobals->curtime + 0.35f;
+		}
+		return;
+	}
+	else if ( pPlayer )
+	{
+		VRSetPhysState( false, false, false, -1.0f );
+	}
+	if ( pPlayer && m_AttackPaused == GRENADE_PAUSED_PRIMARY && ( pPlayer->GetButtonReleased() & IN_ATTACK ) )
+	{
+		Vector forward;
+		m_iVRThrowAim = EZ2VR_ResolveWeaponAim( this, pPlayer, m_vecVRThrowOrigin, forward, &m_vecVRThrowVelocity );
+	}
+#endif
 	if( m_fDrawbackFinished )
 	{
 		CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
@@ -343,6 +455,19 @@ void CWeaponFrag::ItemPostFrame( void )
 			case GRENADE_PAUSED_PRIMARY:
 				if( !(pOwner->m_nButtons & IN_ATTACK) )
 				{
+#ifdef EZ2_VR
+					if ( m_iVRThrowAim != EZ2VR_AIM_STOCK )
+						m_AttackPaused = GRENADE_PAUSED_NO;
+					if ( m_iVRThrowAim == EZ2VR_AIM_BLOCKED )
+					{
+						DevWarning( "VR frag throw canceled: invalid release pose.\n" );
+						m_flNextPrimaryAttack = m_flNextSecondaryAttack = gpGlobals->curtime;
+						m_bRedraw = true;
+						m_fDrawbackFinished = false;
+						m_iVRThrowAim = EZ2VR_AIM_STOCK;
+						break;
+					}
+#endif
 					SendWeaponAnim( ACT_VM_THROW );
 					m_fDrawbackFinished = false;
 				}
@@ -409,13 +534,24 @@ void CWeaponFrag::ThrowGrenade( CBasePlayer *pPlayer )
 
 	pPlayer->EyeVectors( &vForward, &vRight, NULL );
 	Vector vecSrc = vecEye + vForward * 18.0f + vRight * 8.0f;
-	CheckThrowPosition( pPlayer, vecEye, vecSrc );
-//	vForward[0] += 0.1f;
-	vForward[2] += 0.1f;
-
 	Vector vecThrow;
 	pPlayer->GetVelocity( &vecThrow, NULL );
-	vecThrow += vForward * 1200;
+#ifdef EZ2_VR
+	if ( m_iVRThrowAim == EZ2VR_AIM_TRACKED )
+	{
+		vecSrc = m_vecVRThrowOrigin;
+		vecThrow += m_vecVRThrowVelocity;
+	}
+	else
+#endif
+	{
+		vForward[2] += 0.1f;
+		vecThrow += vForward * 1200;
+	}
+	CheckThrowPosition( pPlayer, vecEye, vecSrc );
+#ifdef EZ2_VR
+	m_iVRThrowAim = EZ2VR_AIM_STOCK;
+#endif
 	Fraggrenade_Create( vecSrc, vec3_angle, vecThrow, AngularImpulse(600,random->RandomInt(-1200,1200),0), pPlayer, GRENADE_TIMER, false );
 
 	m_bRedraw = true;

@@ -761,6 +761,9 @@ CHL2_Player::CHL2_Player()
 #ifdef MAPBASE
 	m_nProtagonistIndex = -1;
 #endif
+#ifdef EZ2_VR
+	EZ2VR_InitHandStates( m_VRHands );
+#endif
 }
 
 //
@@ -1377,6 +1380,9 @@ void CHL2_Player::PostThink( void )
 			ProcessSceneEvents();
 		}
 	}
+#endif
+#ifdef EZ2_VR
+	EZ2VR_PlayerPostThink( *this );
 #endif
 }
 
@@ -2043,10 +2049,19 @@ CHL2_Player::~CHL2_Player( void )
 		m_pPlayerAnimState = NULL;
 	}
 #endif
+#ifdef EZ2_VR
+	EZ2VR_ShutdownHandStates( this, m_VRHands );
+#endif
 }
 
 //-----------------------------------------------------------------------------
 //-----------------------------------------------------------------------------
+
+#ifdef EZ2_VR
+static bool s_bVRSquadRayValid = false;
+static Vector s_vecVRSquadOrigin = vec3_origin;
+static Vector s_vecVRSquadForward( 1.0f, 0.0f, 0.0f );
+#endif
 
 bool CHL2_Player::CommanderFindGoal( commandgoal_t *pGoal )
 {
@@ -2055,7 +2070,15 @@ bool CHL2_Player::CommanderFindGoal( commandgoal_t *pGoal )
 	Vector	vecTarget;
 	Vector	forward;
 
+	Vector vecTraceStart = EyePosition();
 	EyeVectors( &forward );
+#ifdef EZ2_VR
+	if ( s_bVRSquadRayValid )
+	{
+		vecTraceStart = s_vecVRSquadOrigin;
+		forward = s_vecVRSquadForward;
+	}
+#endif
 	
 	//---------------------------------
 	// MASK_SHOT on purpose! So that you don't hit the invisible hulls of the NPCs.
@@ -2070,7 +2093,7 @@ bool CHL2_Player::CommanderFindGoal( commandgoal_t *pGoal )
 	CTraceFilterSkipTwoEntities filter( this, PhysCannonGetHeldEntity( GetActiveWeapon() ), COLLISION_GROUP_INTERACTIVE_DEBRIS );
 #endif
 
-	UTIL_TraceLine( EyePosition(), EyePosition() + forward * MAX_COORD_RANGE, MASK_SHOT, &filter, &tr );
+	UTIL_TraceLine( vecTraceStart, vecTraceStart + forward * MAX_COORD_RANGE, MASK_SHOT, &filter, &tr );
 
 #ifdef MAPBASE
 	// func_commandredirect handling
@@ -2480,6 +2503,84 @@ void CHL2_Player::CommanderMode()
 		m_QueuedCommand = (player_squad_transient_commands.GetBool()) ? CC_SEND : CC_TOGGLE;
 	}
 }
+
+#ifdef EZ2_VR
+void CHL2_Player::VRExecuteSquadSend( const Vector &origin, const Vector &forward )
+{
+	Vector dir = forward;
+	if ( !origin.IsValid() || !dir.IsValid() || VectorNormalize( dir ) < 0.01f )
+	{
+		CommanderExecute( CC_SEND );
+		return;
+	}
+
+	// Allow pointing the VR squad command laser directly at a friendly un-recruited Combine soldier to recruit them!
+	CBaseEntity *pHeldEntity = GetPlayerHeldEntity( this );
+	if ( !pHeldEntity )
+		pHeldEntity = PhysCannonGetHeldEntity( GetActiveWeapon() );
+	CTraceFilterSkipTwoEntities filter( this, pHeldEntity, COLLISION_GROUP_INTERACTIVE_DEBRIS );
+	trace_t tr;
+	UTIL_TraceLine( origin, origin + dir * 1024.0f, MASK_SHOT, &filter, &tr );
+	if ( tr.m_pEnt && tr.m_pEnt->MyNPCPointer() )
+	{
+		CAI_BaseNPC *pNpc = tr.m_pEnt->MyNPCPointer();
+		if ( pNpc->IsAlive() && pNpc->IsPlayerAlly() && pNpc->IsCommandable() && !pNpc->IsInPlayerSquad() &&
+			( pNpc->ObjectCaps() & ( FCAP_IMPULSE_USE | FCAP_ONOFF_USE ) ) != 0 )
+		{
+			variant_t emptyVariant;
+			pNpc->AcceptInput( "Use", this, this, emptyVariant, USE_TOGGLE );
+			return;
+		}
+	}
+
+	m_QueuedCommand = CC_NONE;
+	s_bVRSquadRayValid = true;
+	s_vecVRSquadOrigin = origin;
+	s_vecVRSquadForward = dir;
+	CommanderExecute( CC_SEND );
+	s_bVRSquadRayValid = false;
+}
+
+void CHL2_Player::VRExecuteSquadRecall()
+{
+	m_QueuedCommand = CC_NONE;
+	CommanderExecute( CC_FOLLOW );
+}
+
+static void CC_EZ2VR_SquadSend( const CCommand &args )
+{
+	if ( g_pGameRules && g_pGameRules->IsMultiplayer() )
+		return;
+	CHL2_Player *pPlayer = dynamic_cast<CHL2_Player *>( UTIL_GetLocalPlayer() );
+	if ( !pPlayer || !pPlayer->IsAlive() )
+		return;
+	if ( args.ArgC() >= 7 )
+	{
+		Vector origin( atof( args[1] ), atof( args[2] ), atof( args[3] ) );
+		Vector forward( atof( args[4] ), atof( args[5] ), atof( args[6] ) );
+		pPlayer->VRExecuteSquadSend( origin, forward );
+	}
+	else
+	{
+		pPlayer->CommanderExecute( CHL2_Player::CC_SEND );
+	}
+}
+
+static void CC_EZ2VR_SquadRecall( const CCommand &args )
+{
+	if ( g_pGameRules && g_pGameRules->IsMultiplayer() )
+		return;
+	CHL2_Player *pPlayer = dynamic_cast<CHL2_Player *>( UTIL_GetLocalPlayer() );
+	if ( !pPlayer || !pPlayer->IsAlive() )
+		return;
+	pPlayer->VRExecuteSquadRecall();
+}
+
+static ConCommand ez2vr_squad_send( "ez2vr_squad_send", CC_EZ2VR_SquadSend,
+	"Send or recruit Combine squad using VR controller ray." );
+static ConCommand ez2vr_squad_recall( "ez2vr_squad_recall", CC_EZ2VR_SquadRecall,
+	"Recall Combine squad to follow player." );
+#endif
 
 #ifdef MAPBASE
 //-----------------------------------------------------------------------------
@@ -3464,6 +3565,9 @@ void CHL2_Player::Event_KilledOther( CBaseEntity *pVictim, const CTakeDamageInfo
 //-----------------------------------------------------------------------------
 void CHL2_Player::Event_Killed( const CTakeDamageInfo &info )
 {
+#ifdef EZ2_VR
+	EZ2VR_ForceDropHeldObjects( this, NULL );
+#endif
 	BaseClass::Event_Killed( info );
 
 #ifdef EZ
@@ -4237,6 +4341,10 @@ bool CHL2_Player::Weapon_CanSwitchTo( CBaseCombatWeapon *pWeapon )
 
 void CHL2_Player::PickupObject( CBaseEntity *pObject, bool bLimitMassAndSize )
 {
+#ifdef EZ2_VR
+	if ( EZ2VR_HasLocalVRSession() )
+		return;
+#endif
 	// can't pick up what you're standing on
 	if ( GetGroundEntity() == pObject )
 		return;
@@ -4260,7 +4368,13 @@ void CHL2_Player::PickupObject( CBaseEntity *pObject, bool bLimitMassAndSize )
 //-----------------------------------------------------------------------------
 bool CHL2_Player::IsHoldingEntity( CBaseEntity *pEnt )
 {
-	return PlayerPickupControllerIsHoldingEntity( m_hUseEntity, pEnt );
+	if ( PlayerPickupControllerIsHoldingEntity( m_hUseEntity, pEnt ) )
+		return true;
+#ifdef EZ2_VR
+	if ( EZ2VR_IsPlayerHoldingEntity( this, pEnt ) )
+		return true;
+#endif
+	return false;
 }
 
 float CHL2_Player::GetHeldObjectMass( IPhysicsObject *pHeldObject )
@@ -4270,12 +4384,23 @@ float CHL2_Player::GetHeldObjectMass( IPhysicsObject *pHeldObject )
 	{
 		mass = PhysCannonGetHeldObjectMass( GetActiveWeapon(), pHeldObject );
 	}
+#ifdef EZ2_VR
+	if ( mass == 0.0f )
+	{
+		mass = EZ2VR_GetHeldObjectMass( this, pHeldObject );
+	}
+#endif
 	return mass;
 }
 
 CBaseEntity	*CHL2_Player::GetHeldObject( void )
 {
-	return PhysCannonGetHeldEntity( GetActiveWeapon() );
+	CBaseEntity *pHeld = PhysCannonGetHeldEntity( GetActiveWeapon() );
+#ifdef EZ2_VR
+	if ( !pHeld )
+		pHeld = EZ2VR_GetPlayerHeldEntity( this );
+#endif
+	return pHeld;
 }
 
 //-----------------------------------------------------------------------------
@@ -4303,6 +4428,10 @@ void CHL2_Player::ForceDropOfCarriedPhysObjects( CBaseEntity *pOnlyIfHoldingThis
 
 	// Drop any objects being handheld.
 	ClearUseEntity();
+
+#ifdef EZ2_VR
+	EZ2VR_ForceDropHeldObjects( this, pOnlyIfHoldingThis );
+#endif
 
 	// Then force the physcannon to drop anything it's holding, if it's our active weapon
 	PhysCannonForceDrop( GetActiveWeapon(), NULL );
@@ -4806,14 +4935,24 @@ void CHL2_Player::HandleKickAttack()
 		return;
 
 	// Door kick!
+#ifdef EZ2_VR
+	const bool bVRKickRequested = EZ2VR_ConsumeKickRequest();
+	if ( gpGlobals->curtime >= m_flNextAttack && gpGlobals->curtime >= m_flNextKickAttack && !IsInAVehicle() && ( ( m_nButtons & IN_ATTACK3 ) || bVRKickRequested ) )
+#else
 	if ( gpGlobals->curtime >= m_flNextAttack && gpGlobals->curtime >= m_flNextKickAttack && !IsInAVehicle() && m_nButtons & IN_ATTACK3 )
+#endif
 	{
-		// Viewpunch
-		QAngle punchAng;
-		punchAng.x = random->RandomFloat( 2.0f, 3.0f );
-		punchAng.y = random->RandomFloat( -3.0f, -2.0f );
-		punchAng.z = 0.0f;
-		ViewPunch( punchAng );
+		// Viewpunch (skip nausea-inducing camera tilt in VR)
+#ifdef EZ2_VR
+		if ( !EZ2VR_HasLocalVRSession() )
+#endif
+		{
+			QAngle punchAng;
+			punchAng.x = random->RandomFloat( 2.0f, 3.0f );
+			punchAng.y = random->RandomFloat( -3.0f, -2.0f );
+			punchAng.z = 0.0f;
+			ViewPunch( punchAng );
+		}
 
 		// Prevent all attacks for 1 second
 		m_flNextKickAttack = gpGlobals->curtime + 1.0f;
@@ -4842,6 +4981,11 @@ void CHL2_Player::HandleKickAttack()
 
 		// Tell any NPC in front of me that I'm kicking
 		Vector vecAim = BaseClass::GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+#ifdef EZ2_VR
+		Vector vrKickOrigin, vrKickDir;
+		if ( EZ2VR_GetVRKickAim( vrKickOrigin, vrKickDir ) )
+			vecAim = vrKickDir;
+#endif
 
 		trace_t tr;
 		TraceKick( tr, vecAim );
@@ -4873,6 +5017,14 @@ void CHL2_Player::TraceKick( trace_t &tr, const Vector &vecAim )
 {
 	Vector vecSrc = GetFlags() & FL_DUCKING ? EyePosition() : EyePosition() - Vector(0, 0, 32);
 	Vector vecEnd = EyePosition() + (vecAim * 80);
+#ifdef EZ2_VR
+	Vector vrKickOrigin, vrKickDir;
+	if ( EZ2VR_GetVRKickAim( vrKickOrigin, vrKickDir ) )
+	{
+		vecSrc = GetFlags() & FL_DUCKING ? vrKickOrigin : ( vrKickOrigin - Vector( 0, 0, 28 ) );
+		vecEnd = vrKickOrigin + ( vecAim * 86.0f );
+	}
+#endif
 
 	UTIL_TraceLine( vecSrc, vecEnd, MASK_SHOT_HULL, this, COLLISION_GROUP_NONE, &tr );
 
@@ -4904,6 +5056,11 @@ void CHL2_Player::TraceKick( trace_t &tr, const Vector &vecAim )
 void CHL2_Player::TraceKickAttack( CBaseEntity* pKickedEntity )
 {
 	Vector vecAim = BaseClass::GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+#ifdef EZ2_VR
+	Vector vrKickOrigin, vrKickDir;
+	if ( EZ2VR_GetVRKickAim( vrKickOrigin, vrKickDir ) )
+		vecAim = vrKickDir;
+#endif
 
 	trace_t tr;
 	TraceKick( tr, vecAim );
@@ -4982,13 +5139,18 @@ void CHL2_Player::TraceKickAttack( CBaseEntity* pKickedEntity )
 		int soundVolume = HL2GameRules()->IsBeastInStealthMode() ? 4096 : 384;
 		CSoundEnt::InsertSound( SOUND_BULLET_IMPACT, tr.endpos, soundVolume, 0.2f, this );
 
-		// Viewpunch again based on the view punch angles in ez2_c2_1 but milder
-		QAngle punchAng;
-		punchAng.x = random->RandomFloat( -5.0f, -4.0f );
-		punchAng.y = 0.0f;
-		punchAng.z = random->RandomFloat( 4.0f, 5.0f );
+		// Viewpunch again based on the view punch angles in ez2_c2_1 but milder (skip roll in VR)
+#ifdef EZ2_VR
+		if ( !EZ2VR_HasLocalVRSession() )
+#endif
+		{
+			QAngle punchAng;
+			punchAng.x = random->RandomFloat( -5.0f, -4.0f );
+			punchAng.y = 0.0f;
+			punchAng.z = random->RandomFloat( 4.0f, 5.0f );
 
-		ViewPunch( punchAng );
+			ViewPunch( punchAng );
+		}
 
 		EmitSound( "EZ2Player.KickHit" );
 	}

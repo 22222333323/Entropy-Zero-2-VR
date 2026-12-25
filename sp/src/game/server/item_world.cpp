@@ -8,6 +8,9 @@
 #include "cbase.h"
 #include "player.h"
 #include "items.h"
+#ifdef EZ2_VR
+#include "vr_hand_grab.h"
+#endif
 #include "gamerules.h"
 #include "engine/IEngineSound.h"
 #include "iservervehicle.h"
@@ -436,6 +439,11 @@ void CItem::ItemTouch( CBaseEntity *pOther )
 
 	CBasePlayer *pPlayer = (CBasePlayer *)pOther;
 
+#ifdef EZ2_VR
+	if ( !FClassnameIs( this, "item_suit" ) && EZ2VR_ShouldBlockAutoTouch( pPlayer ) )
+		return;
+#endif
+
 	// Must be a valid pickup scenario (no blocking). Though this is a more expensive
 	// check than some that follow, this has to be first Obecause it's the only one
 	// that inhibits firing the output OnCacheInteraction.
@@ -482,6 +490,46 @@ void CItem::ItemTouch( CBaseEntity *pOther )
 		UTIL_Remove( this );
 	}
 }
+
+#ifdef EZ2_VR
+bool CItem::VRManualPickup( CBasePlayer *pPlayer )
+{
+	if ( !pPlayer || !pPlayer->IsPlayer() )
+		return false;
+
+	if ( ItemCanBeTouchedByPlayer( pPlayer ) == false )
+		return false;
+
+	m_OnCacheInteraction.FireOutput( pPlayer, this );
+
+	if ( !pPlayer->IsAllowedToPickupWeapons() )
+		return false;
+
+	if ( !g_pGameRules->CanHaveItem( pPlayer, this ) )
+		return false;
+
+	if ( MyTouch( pPlayer ) )
+	{
+		m_OnPlayerTouch.FireOutput( pPlayer, this );
+
+		SetTouch( NULL );
+		SetThink( NULL );
+
+		g_pGameRules->PlayerGotItem( pPlayer, this );
+		if ( g_pGameRules->ItemShouldRespawn( this ) == GR_ITEM_RESPAWN_YES )
+		{
+			Respawn();
+		}
+		else
+		{
+			UTIL_Remove( this );
+		}
+		return true;
+	}
+
+	return false;
+}
+#endif
 
 CBaseEntity* CItem::Respawn( void )
 {

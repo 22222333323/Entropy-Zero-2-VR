@@ -6,6 +6,9 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_server_weapon.h"
+#endif
 #include "npcevent.h"
 #include "basehlcombatweapon.h"
 #include "basecombatcharacter.h"
@@ -41,6 +44,15 @@ public:
 
 	void	PrimaryAttack( void );
 	void	Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatCharacter *pOperator );
+#ifdef EZ2_VR
+	void Precache() override;
+	void ItemPostFrame() override;
+	bool Reload() override;
+	bool HasAmmo() override;
+	bool HasAnyAmmo() override;
+	bool VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action, const Vector &origin,
+		const QAngle &rotation, int rounds ) override;
+#endif
 
 	float	WeaponAutoAimScale()	{ return 0.6f; }
 
@@ -99,6 +111,17 @@ public:
 
 	bool				CanDualWield() const { return true; }
 #endif
+
+#ifdef EZ2_VR
+private:
+	enum { VR_EMPTY, VR_LIVE, VR_SPENT };
+	static constexpr int kVRChambers = 6;
+	int m_iVRChambers[kVRChambers] = {};
+	int m_iVRChamber = 0;
+	bool m_bVRCylinderOpen = false;
+	bool m_bVRPhysical = false;
+	bool VRUpdateCylinder( CBasePlayer *player );
+#endif
 };
 
 LINK_ENTITY_TO_CLASS( weapon_357, CWeapon357 );
@@ -112,6 +135,12 @@ BEGIN_DATADESC( CWeapon357 )
 
 #ifdef EZ2
 	DEFINE_FIELD( m_hLeftHandGun, FIELD_EHANDLE ),
+#endif
+#ifdef EZ2_VR
+	DEFINE_ARRAY( m_iVRChambers, FIELD_INTEGER, classNameTypedef::kVRChambers ),
+	DEFINE_FIELD( m_iVRChamber, FIELD_INTEGER ),
+	DEFINE_FIELD( m_bVRCylinderOpen, FIELD_BOOLEAN ),
+	DEFINE_FIELD( m_bVRPhysical, FIELD_BOOLEAN ),
 #endif
 
 END_DATADESC()
@@ -285,6 +314,178 @@ CWeapon357::CWeapon357( void )
 #endif
 }
 
+#ifdef EZ2_VR
+void CWeapon357::Precache()
+{
+	BaseClass::Precache();
+	EZ2VR_PrecacheReloadProps( GetClassname() );
+}
+
+bool CWeapon357::HasAmmo()
+{
+	return VRMagazineProfile( ToBasePlayer( GetOwner() ) ) || BaseClass::HasAmmo();
+}
+
+bool CWeapon357::HasAnyAmmo()
+{
+	return VRMagazineProfile( ToBasePlayer( GetOwner() ) ) || BaseClass::HasAnyAmmo();
+}
+
+bool CWeapon357::Reload()
+{
+	return !VRMagazineProfile( ToBasePlayer( GetOwner() ) ) && BaseClass::Reload();
+}
+
+bool CWeapon357::VRUpdateCylinder( CBasePlayer *player )
+{
+	const bool physical = VRMagazineProfile( player ) != nullptr;
+	if ( !physical )
+	{
+		m_bVRPhysical = false;
+		VRSetPhysState( false, false, false, -1.0f );
+		return false;
+	}
+
+	int live = 0;
+	int occupied = 0;
+	for ( int chamber : m_iVRChambers )
+	{
+		live += chamber == VR_LIVE ? 1 : 0;
+		occupied += chamber != VR_EMPTY ? 1 : 0;
+	}
+	if ( !m_bVRPhysical || live != m_iClip1 )
+	{
+		AbortReload();
+		occupied = 0;
+		for ( int i = 0; i < kVRChambers; ++i )
+		{
+			m_iVRChambers[i] = i < m_iClip1 ? VR_LIVE : VR_EMPTY;
+			occupied += m_iVRChambers[i] != VR_EMPTY ? 1 : 0;
+		}
+		m_iVRChamber = 0;
+		m_bVRCylinderOpen = false;
+	}
+	m_bVRPhysical = true;
+	VRSetPhysState( true, occupied > 0, !m_bVRCylinderOpen && m_iClip1 > 0, m_bVRCylinderOpen ? 1.0f : 0.0f,
+		false, EZ2VR_IsWeaponTwoHanded( this ), false );
+	return true;
+}
+
+bool CWeapon357::VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action,
+	const Vector &origin, const QAngle &rotation, int rounds )
+{
+	const auto *profile = VRMagazineProfile( &player );
+	if ( !profile || player.GetActiveWeapon() != this )
+		return false;
+	VRUpdateCylinder( &player );
+	if ( action == EZ2VR_TOGGLE_CYLINDER )
+	{
+		m_bVRCylinderOpen = !m_bVRCylinderOpen;
+		WeaponSound( RELOAD );
+		VREmitEvent( EZ2VR_EVENT_CYLINDER_SNAP );
+		VRUpdateCylinder( &player );
+		return true;
+	}
+	if ( action == EZ2VR_CLOSE_CYLINDER )
+	{
+		if ( !m_bVRCylinderOpen )
+			return false;
+		m_bVRCylinderOpen = false;
+		WeaponSound( RELOAD );
+		VREmitEvent( EZ2VR_EVENT_CYLINDER_SNAP );
+		VRUpdateCylinder( &player );
+		return true;
+	}
+	if ( !m_bVRCylinderOpen )
+		return false;
+
+	if ( action == EZ2VR_DUMP_CYLINDER )
+	{
+		const bool allowDumpLive = ( rounds > 0 );
+		int dumped = 0;
+		// Pass 1: Effortlessly dump ALL spent brass casings first (never blocked if pressed near a wall).
+		for ( int &chamber : m_iVRChambers )
+		{
+			if ( chamber != VR_SPENT )
+				continue;
+			EZ2VR_EjectReloadProp( *profile, GetPrimaryAmmoType(), EZ2VR_EJECTED_SPENT_HULL, origin, rotation );
+			chamber = VR_EMPTY;
+			++dumped;
+		}
+		// Pass 2: If no spent casings remained and the player tilted steeply / shook firmly, also dump live rounds.
+		if ( dumped == 0 && allowDumpLive )
+		{
+			for ( int &chamber : m_iVRChambers )
+			{
+				if ( chamber != VR_LIVE )
+					continue;
+				if ( !EZ2VR_EjectReloadProp( *profile, GetPrimaryAmmoType(), EZ2VR_EJECTED_LIVE_ROUND, origin, rotation ) )
+				{
+					// Even if blocked by geometry, return the live round to reserve instead of getting stuck.
+					player.GiveAmmo( 1, GetPrimaryAmmoType(), true );
+				}
+				if ( m_iClip1 > 0 )
+					--m_iClip1;
+				chamber = VR_EMPTY;
+				++dumped;
+			}
+		}
+		if ( dumped > 0 )
+		{
+			WeaponSound( SPECIAL1 );
+			VREmitEvent( EZ2VR_EVENT_MAG_EJECT );
+			VRUpdateCylinder( &player );
+		}
+		return dumped > 0;
+	}
+
+	if ( ( action != EZ2VR_CHECK_INSERT && action != EZ2VR_INSERT_MAG ) || rounds <= 0 )
+		return false;
+	int empty = 0;
+	for ( int chamber : m_iVRChambers )
+		empty += chamber == VR_EMPTY ? 1 : 0;
+	if ( empty <= 0 )
+		return false;
+	if ( action == EZ2VR_INSERT_MAG )
+	{
+		const int toLoad = MIN( rounds, empty );
+		const int surplus = rounds - toLoad;
+		m_iClip1 += toLoad;
+		if ( surplus > 0 )
+			player.GiveAmmo( surplus, GetPrimaryAmmoType(), true );
+		int remaining = toLoad;
+		for ( int i = 0; i < kVRChambers && remaining > 0; ++i )
+		{
+			int &chamber = m_iVRChambers[( m_iVRChamber + i ) % kVRChambers];
+			if ( chamber == VR_EMPTY )
+			{
+				chamber = VR_LIVE;
+				--remaining;
+			}
+		}
+		WeaponSound( RELOAD );
+		VREmitEvent( EZ2VR_EVENT_MAG_INSERT );
+		VRUpdateCylinder( &player );
+	}
+	return true;
+}
+
+void CWeapon357::ItemPostFrame()
+{
+	CBasePlayer *player = ToBasePlayer( GetOwner() );
+	if ( !VRUpdateCylinder( player ) )
+	{
+		BaseClass::ItemPostFrame();
+		return;
+	}
+	if ( ( player->m_afButtonPressed & IN_ATTACK ) && m_flNextPrimaryAttack <= gpGlobals->curtime &&
+		( player->GetWaterLevel() < 3 || m_bFiresUnderwater ) )
+		PrimaryAttack();
+	else
+		WeaponIdle();
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose:
 //-----------------------------------------------------------------------------
@@ -296,6 +497,10 @@ void CWeapon357::Operator_HandleAnimEvent( animevent_t *pEvent, CBaseCombatChara
 	{
 		case EVENT_WEAPON_RELOAD:
 			{
+#ifdef EZ2_VR
+				if ( VRMagazineProfile( pOwner ) )
+					break;
+#endif
 				CEffectData data;
 
 				// Emit six spent shells
@@ -385,6 +590,28 @@ void CWeapon357::PrimaryAttack( void )
 		return;
 	}
 
+#ifdef EZ2_VR
+	const bool physical = VRUpdateCylinder( pPlayer );
+	Vector vecSrc, vecAiming;
+	const EZ2VR_AimResult aim = EZ2VR_SetupWeaponAim( this, pPlayer, vecSrc, vecAiming, AUTOAIM_SCALE_DEFAULT );
+	if ( aim == EZ2VR_AIM_BLOCKED || ( physical && aim != EZ2VR_AIM_TRACKED ) )
+		return;
+	if ( physical )
+	{
+		if ( m_bVRCylinderOpen )
+			return;
+		int &chamber = m_iVRChambers[m_iVRChamber];
+		m_iVRChamber = ( m_iVRChamber + 1 ) % kVRChambers;
+		if ( chamber != VR_LIVE )
+		{
+			WeaponSound( EMPTY );
+			m_flNextPrimaryAttack = gpGlobals->curtime + 0.2f;
+			return;
+		}
+		chamber = VR_SPENT;
+	}
+	else
+#endif
 	if ( m_iClip1 <= 0 )
 	{
 		if ( !m_bFireOnEmpty )
@@ -413,9 +640,15 @@ void CWeapon357::PrimaryAttack( void )
 	m_flNextSecondaryAttack = gpGlobals->curtime + 0.75;
 
 	m_iClip1--;
+#ifdef EZ2_VR
+	if ( physical )
+		VRBumpShotSerial();
+#endif
 
-	Vector vecSrc		= pPlayer->Weapon_ShootPosition();
-	Vector vecAiming	= pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );	
+#ifndef EZ2_VR
+	Vector vecSrc = pPlayer->Weapon_ShootPosition();
+	Vector vecAiming = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+#endif
 
 #ifdef EZ2
 	// Hack for 357 achievement
@@ -432,6 +665,10 @@ void CWeapon357::PrimaryAttack( void )
 	pPlayer->SetMuzzleFlashTime( gpGlobals->curtime + 0.5 );
 
 	//Disorient the player
+#ifdef EZ2_VR
+	if ( aim != EZ2VR_AIM_TRACKED )
+	{
+#endif
 	QAngle angles = pPlayer->GetLocalAngles();
 
 	angles.x += random->RandomInt( -1, 1 );
@@ -441,6 +678,9 @@ void CWeapon357::PrimaryAttack( void )
 	pPlayer->SnapEyeAngles( angles );
 
 	pPlayer->ViewPunch( QAngle( -8, random->RandomFloat( -2, 2 ), 0 ) );
+#ifdef EZ2_VR
+	}
+#endif
 
 	CSoundEnt::InsertSound( SOUND_COMBAT, GetAbsOrigin(), 600, 0.2, GetOwner() );
 

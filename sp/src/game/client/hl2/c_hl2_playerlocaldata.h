@@ -54,6 +54,15 @@ public:
 	// Ladder related data
 	EHANDLE			m_hLadder;
 	LadderMove_t	m_LadderMove;
+
+#ifdef EZ2_VR
+	EHANDLE			m_hVRHoveredLeft;
+	EHANDLE			m_hVRHoveredRight;
+	EHANDLE			m_hVRHeldLeft;
+	EHANDLE			m_hVRHeldRight;
+	int				m_iVRHandStateLeft;
+	int				m_iVRHandStateRight;
+#endif
 };
 
 

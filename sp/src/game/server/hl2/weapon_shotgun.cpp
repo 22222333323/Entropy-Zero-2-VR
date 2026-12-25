@@ -8,6 +8,9 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_server_weapon.h"
+#endif
 #include "npcevent.h"
 #include "basehlcombatweapon_shared.h"
 #include "basecombatcharacter.h"
@@ -46,9 +49,21 @@ protected:
 private:
 	bool	m_bDelayedFire1;	// Fire primary when finished reloading
 	bool	m_bDelayedFire2;	// Fire secondary when finished reloading
+#ifdef EZ2_VR
+	enum { VR_EMPTY, VR_LIVE, VR_SPENT, VR_OPEN };
+	int m_iVRChamber = VR_EMPTY;
+	bool m_bVRPhysical = false;
+	bool VRUpdateChamber( CBasePlayer *player );
+#endif
 
 public:
 	void	Precache( void );
+#ifdef EZ2_VR
+	bool VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action, const Vector &origin,
+		const QAngle &rotation, int rounds ) override;
+	bool HasAmmo() override;
+	bool HasAnyAmmo() override;
+#endif
 
 	int CapabilitiesGet( void ) { return bits_CAP_WEAPON_RANGE_ATTACK1; }
 
@@ -115,6 +130,10 @@ BEGIN_DATADESC( CWeaponShotgun )
 	DEFINE_FIELD( m_bNeedPump, FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_bDelayedFire1, FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_bDelayedFire2, FIELD_BOOLEAN ),
+#ifdef EZ2_VR
+	DEFINE_FIELD( m_iVRChamber, FIELD_INTEGER ),
+	DEFINE_FIELD( m_bVRPhysical, FIELD_BOOLEAN ),
+#endif
 
 END_DATADESC()
 
@@ -270,7 +289,101 @@ int GetShotgunActtableCount()
 void CWeaponShotgun::Precache( void )
 {
 	CBaseCombatWeapon::Precache();
+#ifdef EZ2_VR
+	EZ2VR_PrecacheReloadProps( GetClassname() );
+#endif
 }
+
+#ifdef EZ2_VR
+bool CWeaponShotgun::HasAmmo()
+{
+	return VRMagazineProfile( ToBasePlayer( GetOwner() ) ) || BaseClass::HasAmmo();
+}
+
+bool CWeaponShotgun::HasAnyAmmo()
+{
+	return VRMagazineProfile( ToBasePlayer( GetOwner() ) ) || BaseClass::HasAnyAmmo();
+}
+
+bool CWeaponShotgun::VRUpdateChamber( CBasePlayer *player )
+{
+	const bool physical = VRMagazineProfile( player ) != nullptr;
+	if ( physical != m_bVRPhysical )
+	{
+		if ( physical )
+		{
+			m_iVRChamber = m_iClip1 > 0 && !m_bNeedPump ? VR_LIVE : VR_EMPTY;
+			AbortReload();
+			m_bNeedPump = m_bDelayedFire1 = m_bDelayedFire2 = false;
+		}
+		else
+		{
+			m_bNeedPump = m_iClip1 > 0 && m_iVRChamber != VR_LIVE;
+		}
+		m_bVRPhysical = physical;
+	}
+	if ( m_iVRChamber == VR_LIVE && m_iClip1 <= 0 )
+		m_iVRChamber = VR_EMPTY;
+	const bool twoHanded = physical && EZ2VR_IsWeaponTwoHanded( this );
+	const bool chamberOpen = physical && m_iVRChamber == VR_OPEN;
+	VRSetPhysState( physical, m_iClip1 > 0, m_iVRChamber == VR_LIVE,
+		physical ? EZ2VR_GetWeaponRackTravel( this ) : -1.0f, chamberOpen, twoHanded, false );
+	return physical;
+}
+
+bool CWeaponShotgun::VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action,
+	const Vector &origin, const QAngle &rotation, int rounds )
+{
+	const auto *profile = VRMagazineProfile( &player );
+	if ( !profile || player.GetActiveWeapon() != this )
+		return false;
+	VRUpdateChamber( &player );
+
+	switch ( action )
+	{
+	case EZ2VR_CHECK_INSERT:
+	case EZ2VR_INSERT_MAG:
+		if ( rounds != 1 || m_iClip1 < 0 || m_iClip1 >= GetMaxClip1() )
+			return false;
+		if ( action == EZ2VR_INSERT_MAG )
+		{
+			++m_iClip1;
+			WeaponSound( RELOAD );
+			VREmitEvent( EZ2VR_EVENT_MAG_INSERT );
+			VRUpdateChamber( &player );
+		}
+		return true;
+	case EZ2VR_RACK_BACK:
+		if ( m_iVRChamber == VR_LIVE || m_iVRChamber == VR_SPENT )
+		{
+			const bool live = m_iVRChamber == VR_LIVE;
+			// Never let a blocked wall hull-trace prevent pumping out a spent/live shell!
+			EZ2VR_EjectReloadProp( *profile, GetPrimaryAmmoType(),
+				live ? EZ2VR_EJECTED_LIVE_ROUND : EZ2VR_EJECTED_SPENT_HULL, origin, rotation );
+			if ( live && m_iClip1 > 0 )
+				--m_iClip1;
+			VREmitEvent( EZ2VR_EVENT_MAG_EJECT );
+		}
+		else
+		{
+			VREmitEvent( EZ2VR_EVENT_MAG_EJECT );
+		}
+		m_iVRChamber = VR_OPEN;
+		VRUpdateChamber( &player );
+		return true;
+	case EZ2VR_RACK_FORWARD:
+		if ( m_iVRChamber != VR_OPEN )
+			return false;
+		m_iVRChamber = m_iClip1 > 0 ? VR_LIVE : VR_EMPTY;
+		WeaponSound( SPECIAL1 );
+		VREmitEvent( EZ2VR_EVENT_RACK_CHAMBER );
+		VRUpdateChamber( &player );
+		return true;
+	default:
+		return false;
+	}
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -404,6 +517,10 @@ float CWeaponShotgun::GetFireRate()
 //-----------------------------------------------------------------------------
 bool CWeaponShotgun::StartReload( void )
 {
+#ifdef EZ2_VR
+	if ( VRMagazineProfile( ToBasePlayer( GetOwner() ) ) )
+		return false;
+#endif
 	CBaseCombatCharacter *pOwner  = GetOwner();
 	
 	if ( pOwner == NULL )
@@ -456,6 +573,10 @@ bool CWeaponShotgun::StartReload( void )
 //-----------------------------------------------------------------------------
 bool CWeaponShotgun::Reload( void )
 {
+#ifdef EZ2_VR
+	if ( VRMagazineProfile( ToBasePlayer( GetOwner() ) ) )
+		return false;
+#endif
 	// Check that StartReload was called first
 	if (!m_bInReload)
 	{
@@ -576,6 +697,10 @@ void CWeaponShotgun::DryFire( void )
 Activity CWeaponShotgun::GetDrawActivity( void )
 {
 	CBaseCombatCharacter *pOwner  = GetOwner();
+#ifdef EZ2_VR
+	if ( VRUpdateChamber( ToBasePlayer( pOwner ) ) )
+		return BaseClass::GetDrawActivity();
+#endif
 
 	if ( pOwner != NULL && m_bNeedPump && SelectWeightedSequence( ACT_VM_FIRSTDRAW_PUMP ) != -1)
 	{
@@ -606,6 +731,16 @@ void CWeaponShotgun::PrimaryAttack( void )
 		return;
 	}
 
+#ifdef EZ2_VR
+	const bool physical = VRUpdateChamber( pPlayer );
+	Vector vecSrc, vecAiming;
+	const auto aim = EZ2VR_SetupWeaponAim( this, pPlayer, vecSrc, vecAiming, AUTOAIM_SCALE_DEFAULT );
+	// Allow firing while bracing the pump forward in two-handed stance; block only while pump is pulled back.
+	if ( aim == EZ2VR_AIM_BLOCKED || ( physical && ( aim != EZ2VR_AIM_TRACKED ||
+		m_iVRChamber != VR_LIVE || EZ2VR_GetWeaponRackTravel( this ) > 0.35f ) ) )
+		return;
+#endif
+
 	// MUST call sound before removing a round from the clip of a CMachineGun
 	WeaponSound(SINGLE);
 
@@ -623,20 +758,40 @@ void CWeaponShotgun::PrimaryAttack( void )
 	m_flNextPrimaryAttack = gpGlobals->curtime + SequenceDuration();
 #endif
 	m_iClip1 -= 1;
+#ifdef EZ2_VR
+	if ( physical )
+	{
+		m_iVRChamber = VR_SPENT;
+		VRBumpShotSerial();
+		VRSetPhysState( true, m_iClip1 > 0, false, EZ2VR_GetWeaponRackTravel( this ), false,
+			EZ2VR_IsWeaponTwoHanded( this ), false );
+	}
+#endif
 
-	Vector	vecSrc		= pPlayer->Weapon_ShootPosition( );
-	Vector	vecAiming	= pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );	
+#ifndef EZ2_VR
+	Vector vecSrc = pPlayer->Weapon_ShootPosition();
+	Vector vecAiming = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+#endif
 
 	pPlayer->SetMuzzleFlashTime( gpGlobals->curtime + 1.0 );
 	
 	// Fire the bullets, and force the first shot to be perfectly accuracy
-	pPlayer->FireBullets( sk_plr_num_shotgun_pellets.GetInt(), vecSrc, vecAiming, GetBulletSpread(), MAX_TRACE_LENGTH, m_iPrimaryAmmoType, 0, -1, -1, 0, NULL, true, true );
+	Vector vecSpread = GetBulletSpread();
+#ifdef EZ2_VR
+	if ( aim == EZ2VR_AIM_TRACKED )
+		vecSpread *= GetVRRecoilMultiplier();
+#endif
+	pPlayer->FireBullets( sk_plr_num_shotgun_pellets.GetInt(), vecSrc, vecAiming, vecSpread, MAX_TRACE_LENGTH, m_iPrimaryAmmoType, 0, -1, -1, 0, NULL, true, true );
 	
 #ifdef EZ
-	pPlayer->ViewPunch(QAngle(random->RandomFloat(-4, -2), random->RandomFloat(-4, 4), 0)); // Breadman - values doubled
+	QAngle viewPunch( random->RandomFloat( -4, -2 ), random->RandomFloat( -4, 4 ), 0 ); // Breadman - values doubled
 #else
-	pPlayer->ViewPunch( QAngle( random->RandomFloat( -2, -1 ), random->RandomFloat( -2, 2 ), 0 ) );
+	QAngle viewPunch( random->RandomFloat( -2, -1 ), random->RandomFloat( -2, 2 ), 0 );
 #endif
+#ifdef EZ2_VR
+	viewPunch *= GetVRRecoilMultiplier();
+#endif
+	pPlayer->ViewPunch( viewPunch );
 
 	CSoundEnt::InsertSound( SOUND_COMBAT, GetAbsOrigin(), SOUNDENT_VOLUME_SHOTGUN, 0.2, GetOwner() );
 
@@ -646,7 +801,11 @@ void CWeaponShotgun::PrimaryAttack( void )
 		pPlayer->SetSuitUpdate("!HEV_AMO0", FALSE, 0); 
 	}
 
-	if( m_iClip1 )
+#ifdef EZ2_VR
+	if ( !physical && m_iClip1 )
+#else
+	if ( m_iClip1 )
+#endif
 	{
 		// pump so long as some rounds are left.
 		m_bNeedPump = true;
@@ -671,6 +830,17 @@ void CWeaponShotgun::SecondaryAttack( void )
 		return;
 	}
 
+#ifdef EZ2_VR
+	if ( VRMagazineProfile( pPlayer ) )
+	{
+		PrimaryAttack();
+		return;
+	}
+	Vector vecSrc, vecAiming;
+	if ( EZ2VR_SetupWeaponAim( this, pPlayer, vecSrc, vecAiming, AUTOAIM_SCALE_DEFAULT ) == EZ2VR_AIM_BLOCKED )
+		return;
+#endif
+
 	pPlayer->m_nButtons &= ~IN_ATTACK2;
 	// MUST call sound before removing a round from the clip of a CMachineGun
 	WeaponSound(WPN_DOUBLE);
@@ -694,8 +864,10 @@ void CWeaponShotgun::SecondaryAttack( void )
 #endif
 	m_iClip1 -= 2;	// Shotgun uses same clip for primary and secondary attacks
 
-	Vector vecSrc	 = pPlayer->Weapon_ShootPosition();
-	Vector vecAiming = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );	
+#ifndef EZ2_VR
+	Vector vecSrc = pPlayer->Weapon_ShootPosition();
+	Vector vecAiming = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+#endif
 
 	// Fire the bullets
 #ifdef MAPBASE
@@ -739,6 +911,30 @@ void CWeaponShotgun::ItemPostFrame( void )
 	{
 		return;
 	}
+
+#ifdef EZ2_VR
+	if ( VRUpdateChamber( pOwner ) )
+	{
+		SetBodygroup( 1, 1 );
+		if ( ( pOwner->m_nButtons & ( IN_ATTACK | IN_ATTACK2 ) ) && m_flNextPrimaryAttack <= gpGlobals->curtime )
+		{
+			Vector origin, forward;
+			if ( EZ2VR_ResolveWeaponAim( this, pOwner, origin, forward ) == EZ2VR_AIM_TRACKED )
+			{
+				if ( m_iVRChamber != VR_LIVE || ( pOwner->GetWaterLevel() == 3 && !m_bFiresUnderwater ) )
+				{
+					WeaponSound( EMPTY );
+					m_flNextPrimaryAttack = gpGlobals->curtime + 0.2f;
+				}
+				else
+					PrimaryAttack();
+			}
+		}
+		else
+			WeaponIdle();
+		return;
+	}
+#endif
 
 	if (m_bInReload)
 	{
@@ -932,6 +1128,10 @@ CWeaponShotgun::CWeaponShotgun( void )
 //-----------------------------------------------------------------------------
 void CWeaponShotgun::ItemHolsterFrame( void )
 {
+#ifdef EZ2_VR
+	if ( VRMagazineProfile( ToBasePlayer( GetOwner() ) ) )
+		return;
+#endif
 	// Must be player held
 	if ( GetOwner() && GetOwner()->IsPlayer() == false )
 		return;

@@ -15,6 +15,10 @@
 //=========================================================
 // Machine gun base class
 //=========================================================
+#ifdef EZ2_VR
+#include "vr_hand_grab.h"
+#endif
+
 abstract_class CHLMachineGun : public CBaseHLCombatWeapon
 {
 public:
@@ -43,10 +47,32 @@ public:
 
 	int				WeaponSoundRealtime( WeaponSound_t shoot_type );
 
+#ifdef EZ2_VR
+	bool VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action, const Vector &origin,
+		const QAngle &rotation, int rounds ) override;
+	bool HasAmmo() override;
+	bool HasAnyAmmo() override;
+	bool ReloadOrSwitchWeapons() override;
+	void HandleFireOnEmpty() override;
+#endif
 	// utility function
 	static void DoMachineGunKick( CBasePlayer *pPlayer, float dampEasy, float maxVerticleKickAngle, float fireDurationTime, float slideLimitTime );
 
 protected:
+#ifdef EZ2_VR
+	bool VRUpdateMagazineState( CBasePlayer *player );
+	void VRFinishShot();
+	void VRDryFire();
+	virtual void VRUpdateMagazineDisplay() {}
+	bool m_bVRWasPhysical = false;
+	bool m_bVRChambered = false;
+private:
+	bool m_bVRMagazineInserted = true;
+	bool m_bVRSlideLocked = false;
+	float m_flVRInsertTime = 0.0f;
+	float m_flVRAutoCycleEnd = 0.0f;
+protected:
+#endif
 
 	int	m_nShotsFired;	// Number of consecutive shots fired
 

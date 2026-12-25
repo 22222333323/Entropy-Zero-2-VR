@@ -26,6 +26,9 @@
 	#include "grenade_satchel.h"
 	#include "entitylist.h"
 	#include "eventqueue.h"
+#ifdef EZ2_VR
+	#include "vr_server_weapon.h"
+#endif
 #endif
 
 #include "hl2mp/weapon_slam.h"
@@ -39,6 +42,26 @@
 #endif
 
 #define	SLAM_PRIMARY_VOLUME		450
+
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+static bool EZ2VR_TraceSLAMPlacement( CWeapon_SLAM *weapon, CBasePlayer *player,
+	const Vector &stockOrigin, const Vector &stockForward, float stockRange, trace_t &trace )
+{
+	Vector origin, forward;
+	const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( weapon, player, origin, forward );
+	if ( aim == EZ2VR_AIM_BLOCKED )
+		return false;
+	if ( aim == EZ2VR_AIM_STOCK )
+	{
+		origin = stockOrigin;
+		forward = stockForward;
+	}
+	const float range = aim == EZ2VR_AIM_TRACKED ? 12.0f : stockRange;
+	const Vector traceStart = aim == EZ2VR_AIM_TRACKED ? ( origin - forward * 2.0f ) : origin;
+	UTIL_TraceLine( traceStart, origin + forward * range, MASK_SOLID, player, COLLISION_GROUP_NONE, &trace );
+	return aim == EZ2VR_AIM_STOCK || !trace.startsolid;
+}
+#endif
 
 IMPLEMENT_NETWORKCLASS_ALIASED( Weapon_SLAM, DT_Weapon_SLAM )
 
@@ -99,6 +122,10 @@ BEGIN_DATADESC( CWeapon_SLAM )
 	DEFINE_FIELD( m_bAttachSatchel, FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_bAttachTripmine, FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_flWallSwitchTime, FIELD_TIME ),
+#ifdef EZ2_VR
+	DEFINE_FIELD( m_bVRCoverOpen, FIELD_BOOLEAN ),
+	DEFINE_FIELD( m_flVRNextPlantTime, FIELD_TIME ),
+#endif
 
 	// Function Pointers
 	DEFINE_FUNCTION( SlamTouch ),
@@ -231,9 +258,31 @@ void CWeapon_SLAM::SlamTouch( CBaseEntity *pOther )
 //------------------------------------------------------------------------------
 bool CWeapon_SLAM::Holster( CBaseCombatWeapon *pSwitchingTo )
 {
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+	m_bVRCoverOpen = false;
+	VRSetPhysState( false, false, false, -1.0f );
+#endif
 	SetThink(NULL);
 	return BaseClass::Holster(pSwitchingTo);
 }
+
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+bool CWeapon_SLAM::VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action,
+	const Vector &origin, const QAngle &rotation, int rounds )
+{
+	if ( !VRMagazineProfile( &player ) || player.GetActiveWeapon() != this )
+		return false;
+	if ( action != EZ2VR_FLIP_COVER || player.GetAmmoCount( m_iSecondaryAmmoType ) <= 0 )
+		return false;
+	m_bVRCoverOpen = !m_bVRCoverOpen;
+	EmitSound( m_bVRCoverOpen ? "Weapon_SLAM.TripMineMode" : "Weapon_SLAM.ThrowMode" );
+	if ( m_bVRCoverOpen )
+		SetSlamState( SLAM_TRIPMINE_READY );
+	VREmitEvent( EZ2VR_EVENT_RACK_CHAMBER );
+	VRSetPhysState( true, true, m_bVRCoverOpen, m_bVRCoverOpen ? 1.0f : 0.0f );
+	return true;
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: SLAM has no reload, but must call weapon idle to update state
@@ -272,6 +321,14 @@ void CWeapon_SLAM::PrimaryAttack( void )
 			 break;
 #endif
 		case SLAM_TRIPMINE_READY:
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+			if ( VRMagazineProfile( ToBasePlayer( pOwner ) ) && !m_bVRCoverOpen )
+			{
+				WeaponSound( EMPTY );
+				m_flNextPrimaryAttack = gpGlobals->curtime + 0.3f;
+				break;
+			}
+#endif
 			if (CanAttachSLAM())
 			{
 				StartTripmineAttach();
@@ -430,7 +487,12 @@ void CWeapon_SLAM::TripmineAttach( void )
 
 	trace_t tr;
 
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+	if ( !EZ2VR_TraceSLAMPlacement( this, pOwner, vecSrc, vecAiming, 128.0f, tr ) )
+		return;
+#else
 	UTIL_TraceLine( vecSrc, vecSrc + (vecAiming * 128), MASK_SOLID, pOwner, COLLISION_GROUP_NONE, &tr );
+#endif
 	
 	if (tr.fraction < 1.0)
 	{
@@ -503,7 +565,12 @@ void CWeapon_SLAM::StartTripmineAttach( void )
 
 	trace_t tr;
 
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+	if ( !EZ2VR_TraceSLAMPlacement( this, pPlayer, vecSrc, vecAiming, 128.0f, tr ) )
+		return;
+#else
 	UTIL_TraceLine( vecSrc, vecSrc + (vecAiming * 128), MASK_SOLID, pPlayer, COLLISION_GROUP_NONE, &tr );
+#endif
 	
 	if (tr.fraction < 1.0)
 	{
@@ -860,8 +927,13 @@ bool CWeapon_SLAM::CanAttachSLAM( void )
 
 	trace_t tr;
 
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+	if ( !EZ2VR_TraceSLAMPlacement( this, pOwner, vecSrc, vecAiming, 42.0f, tr ) )
+		return false;
+#else
 	Vector	vecEnd = vecSrc + (vecAiming * 42);
 	UTIL_TraceLine( vecSrc, vecEnd, MASK_SOLID, pOwner, COLLISION_GROUP_NONE, &tr );
+#endif
 	
 	if (tr.fraction < 1.0)
 	{
@@ -896,6 +968,43 @@ void CWeapon_SLAM::ItemPostFrame( void )
 	{
 		return;
 	}
+
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+	if ( VRMagazineProfile( pOwner ) )
+	{
+		const bool hasAmmo = pOwner->GetAmmoCount( m_iSecondaryAmmoType ) > 0;
+		VRSetPhysState( true, hasAmmo, m_bVRCoverOpen, m_bVRCoverOpen ? 1.0f : 0.0f );
+		if ( !hasAmmo )
+			m_bVRCoverOpen = false;
+		else if ( m_bVRCoverOpen && gpGlobals->curtime >= m_flVRNextPlantTime )
+		{
+			// Physical surface-press tripmine planting when arming cover is flipped open!
+			Vector origin, forward;
+			if ( EZ2VR_ResolveWeaponAim( this, pOwner, origin, forward ) == EZ2VR_AIM_TRACKED )
+			{
+				trace_t tr;
+				UTIL_TraceLine( origin - forward * 2.0f, origin + forward * 8.0f, MASK_SOLID, pOwner, COLLISION_GROUP_NONE, &tr );
+				if ( tr.fraction < 1.0f && !tr.startsolid && tr.m_pEnt &&
+					!( tr.m_pEnt->GetFlags() & FL_CONVEYOR ) && !ToBaseCombatCharacter( tr.m_pEnt ) )
+				{
+					TripmineAttach();
+					m_bVRCoverOpen = false;
+					m_flVRNextPlantTime = gpGlobals->curtime + 0.75f;
+					m_flNextPrimaryAttack = gpGlobals->curtime + 0.75f;
+					VRBumpShotSerial();
+					VRSetPhysState( true, pOwner->GetAmmoCount( m_iSecondaryAmmoType ) > 0, false, 0.0f );
+					if ( pOwner->GetAmmoCount( m_iSecondaryAmmoType ) <= 0 && !m_bDetonatorArmed )
+						pOwner->SwitchToNextBestWeapon( this );
+					return;
+				}
+			}
+		}
+	}
+	else
+	{
+		VRSetPhysState( false, false, false, -1.0f );
+	}
+#endif
 
 	SLAMThink();
 
@@ -1272,6 +1381,10 @@ void CWeapon_SLAM::WeaponIdle( void )
 
 bool CWeapon_SLAM::Deploy( void )
 {
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+	m_bVRCoverOpen = false;
+	m_flVRNextPlantTime = 0.0f;
+#endif
 	CBaseCombatCharacter *pOwner  = GetOwner();
 	if (!pOwner)
 	{
@@ -1367,6 +1480,10 @@ CWeapon_SLAM::CWeapon_SLAM(void)
 	m_bAttachTripmine		= false;
 	m_bNeedDetonatorDraw	= false;
 	m_bNeedDetonatorHolster	= false;
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+	m_bVRCoverOpen			= false;
+	m_flVRNextPlantTime		= 0.0f;
+#endif
 }
 
 #if defined(EZ2) && defined(CLIENT_DLL)

@@ -55,8 +55,9 @@
 #include "client_virtualreality.h"
 #ifdef EZ2_VR
 #include "vr_manager.h"
+#include "vr_weapon_system.h"
+#include "vr_hud.h"
 #include "vr_hands.h"
-#include "vr_weapon_showcase.h"
 #endif
 
 #ifdef PORTAL
@@ -1937,8 +1938,33 @@ void CViewRender::SetupVis( const CViewSetup& view, unsigned int &visFlags, View
 	if ( g_EZ2VRManager.IsRenderingVREye()
 		&& !( pCustomVisibility && pCustomVisibility->m_nNumVisOrigins ) )
 	{
-		Vector visOrigins[2] = { view.origin, g_EZ2VRManager.GetHeadOrigin() };
-		render->ViewSetupVisEx( ShouldForceNoVis(), 2, visOrigins, visFlags );
+		// Merge non-solid eye, head, and player-hull vis origins so leaning near a room
+		// corner or solid brush trim never drops the room's BSP PVS cluster or areaportal area.
+		Vector visOrigins[4];
+		int numVis = 0;
+		auto addVisOrigin = [&]( const Vector &pt, bool allowSolid )
+		{
+			if ( numVis >= 4 || !pt.IsValid() )
+				return;
+			if ( !allowSolid && ( enginetrace->GetPointContents( pt ) & CONTENTS_SOLID ) )
+				return;
+			for ( int i = 0; i < numVis; ++i )
+			{
+				if ( visOrigins[i].DistToSqr( pt ) < 0.25f )
+					return;
+			}
+			visOrigins[numVis++] = pt;
+		};
+		addVisOrigin( view.origin, false );
+		addVisOrigin( g_EZ2VRManager.GetHeadOrigin(), false );
+		if ( C_BasePlayer *pLocal = C_BasePlayer::GetLocalPlayer() )
+		{
+			addVisOrigin( pLocal->EyePosition(), false );
+			addVisOrigin( pLocal->WorldSpaceCenter(), true );
+		}
+		if ( numVis == 0 )
+			visOrigins[numVis++] = view.origin;
+		render->ViewSetupVisEx( ShouldForceNoVis(), numVis, visOrigins, visFlags );
 		return;
 	}
 #endif
@@ -2261,9 +2287,12 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 #ifdef EZ2_VR
 		if ( bVREyePass )
 		{
+			EZ2VR_DrawNVGWorldEffects( view );
+			EZ2VR_DrawHoverHighlights();
 			g_EZ2VRManager.DrawHandDebug();
-			EZ2VR_DrawHandsDebug();
-			EZ2VR_DrawWeaponShowcaseAxes();
+			EZ2VR_DrawHands();
+			EZ2VR_DrawTrackedWeapon();
+			EZ2VR_DrawHud();
 		}
 #endif
 
@@ -2314,15 +2343,37 @@ void CViewRender::RenderView( const CViewSetup &view, int nClearFlags, int whatT
 
 		// Draw fade over entire screen if needed
 		byte color[4];
-		bool blend;
-		vieweffects->GetFadeParams( &color[0], &color[1], &color[2], &color[3], &blend );
+		bool blend = false;
+#ifdef EZ2_VR
+		if ( bVREyePass )
+			EZ2VR_GetStereoFadeColor( color );
+		else
+#endif
+			vieweffects->GetFadeParams( &color[0], &color[1], &color[2], &color[3], &blend );
 
 		// Draw an overlay to make it even harder to see inside smoke particle systems.
 		DrawSmokeFogOverlay();
 
 		// Overlay screen fade on entire screen
-		IMaterial* pMaterial = blend ? m_ModulateSingleColor : m_TranslucentSingleColor;
-		render->ViewDrawFade( color, pMaterial );
+#ifdef EZ2_VR
+		if ( bVREyePass )
+		{
+			EZ2VR_DrawNVGOverlay( view );
+			if ( color[3] )
+			{
+				pRenderContext.GetFrom( materials );
+				pRenderContext->OverrideAlphaWriteEnable( true, false );
+				render->ViewDrawFade( color, m_TranslucentSingleColor );
+				pRenderContext->OverrideAlphaWriteEnable( false, false );
+				pRenderContext.SafeRelease();
+			}
+		}
+		else
+#endif
+		{
+			IMaterial* pMaterial = blend ? m_ModulateSingleColor : m_TranslucentSingleColor;
+			render->ViewDrawFade( color, pMaterial );
+		}
 		PerformScreenOverlay( view.x, view.y, view.width, view.height );
 
 		// Prevent sound stutter if going slow

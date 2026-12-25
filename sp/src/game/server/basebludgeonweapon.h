@@ -63,6 +63,16 @@ protected:
 #endif
 
 private:
+#ifdef EZ2_VR
+	bool VRDetectSwing( CBasePlayer *player );
+	bool VRPerformVelocitySweep( CBasePlayer *player );
+	bool m_bVRMotionArmed = false;
+	float m_flVRLastMotionSample = -1.0f;
+	Vector m_vecVRLastTipPos = vec3_origin;
+	bool m_bVRHasLastTip = false;
+	float m_flVRLastSweepSample = -1.0f;
+	float m_flVRNextSweepHit = 0.0f;
+#endif
 	bool			ImpactWater( const Vector &start, const Vector &end );
 	void			Swing( int bIsSecondary );
 #ifndef EZ

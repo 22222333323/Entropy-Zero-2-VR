@@ -120,6 +120,10 @@ public:
 	void	PrimaryAttack(void); // Breadman
 	void	SecondaryAttack( void );
 	void	DelayedAttack( void );
+#ifdef EZ2_VR
+	bool	VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action, const Vector &origin,
+		const QAngle &rotation, int rounds ) override;
+#endif
 
 	void	AddViewKick( void );
 

@@ -943,6 +943,9 @@ void CGravityVortexController::PullPlayersInRange( void )
 	// FIXME: Need a more deterministic method here
 	if ( dist < 128.0f )
 	{
+#if defined( EZ2 ) && defined( EZ2_VR )
+		const bool wasAlive = pPlayer->IsAlive();
+#endif
 		// Kill the player (with falling death sound and effects)
 #ifndef EZ2
 		CTakeDamageInfo deathInfo( this, this, GetAbsOrigin(), GetAbsOrigin(), 200, DMG_FALL );
@@ -955,7 +958,12 @@ void CGravityVortexController::PullPlayersInRange( void )
 		{
 #ifdef EZ2
 			color32 green = { 32, 252, 0, 255 };
+#ifdef EZ2_VR
+			if ( wasAlive )
+				UTIL_ScreenFade( pPlayer, green, 0.1f, 0.0f, FFADE_OUT | FFADE_STAYOUT | FFADE_VR_XEN_DEATH );
+#else
 			UTIL_ScreenFade( pPlayer, green, 0.1f, 0.0f, (FFADE_OUT|FFADE_STAYOUT) );
+#endif
 #else
 			color32 black = { 0, 0, 0, 255 };
 			UTIL_ScreenFade( pPlayer, black, 0.1f, 0.0f, (FFADE_OUT|FFADE_STAYOUT) );
@@ -2656,7 +2664,11 @@ void CGrenadeHopwire::CombatThink( void )
 	CBasePlayer *pPlayer = ToBasePlayer( GetThrower() );
 #ifdef EZ2
 	color32 green = { 32,252,0,100 }; // my bits Xen Green - was 255,255,255,255
+#ifdef EZ2_VR
+	UTIL_ScreenFade( pPlayer, green, 0.2f, 0.0f, FFADE_IN | FFADE_VR_XEN_FLASH );
+#else
 	UTIL_ScreenFade( pPlayer, green, 0.2f, 0.0f, FFADE_IN );
+#endif
 #else
 	color32 white = { 255,255,255,255 };
 	UTIL_ScreenFade( pPlayer, white, 0.2f, 0.0f, FFADE_IN );

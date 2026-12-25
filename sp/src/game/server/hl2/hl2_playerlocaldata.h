@@ -53,6 +53,15 @@ public:
 	// Ladder related data
 	CNetworkVar( EHANDLE, m_hLadder );
 	LadderMove_t			m_LadderMove;
+
+#ifdef EZ2_VR
+	CNetworkVar( EHANDLE, m_hVRHoveredLeft );
+	CNetworkVar( EHANDLE, m_hVRHoveredRight );
+	CNetworkVar( EHANDLE, m_hVRHeldLeft );
+	CNetworkVar( EHANDLE, m_hVRHeldRight );
+	CNetworkVar( int, m_iVRHandStateLeft );
+	CNetworkVar( int, m_iVRHandStateRight );
+#endif
 };
 
 EXTERN_SEND_TABLE(DT_HL2Local);

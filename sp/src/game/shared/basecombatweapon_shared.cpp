@@ -12,6 +12,9 @@
 #include "physics_saverestore.h"
 #include "datacache/imdlcache.h"
 #include "activitylist.h"
+#if defined( EZ2_VR ) && defined( CLIENT_DLL )
+#include "vr_weapon_system.h"
+#endif
 
 // NVNT start extra includes
 #include "haptics/haptic_utils.h"
@@ -38,6 +41,10 @@
 
 #ifdef EZ2
 #include "ez2/ez2_player.h"
+#endif
+
+#ifdef EZ2_VR
+#include "vr_hand_grab.h"
 #endif
 
 #endif
@@ -85,6 +92,9 @@ CBaseCombatWeapon::CBaseCombatWeapon()
 	m_nViewModelIndex	= 0;
 
 	m_bFlipViewModel	= false;
+#ifdef EZ2_VR
+	m_iVRPhysState		= 0;
+#endif
 
 #if defined( CLIENT_DLL )
 	m_iState = m_iOldState = WEAPON_NOT_CARRIED;
@@ -251,6 +261,9 @@ void CBaseCombatWeapon::Precache( void )
 	// Msg( "Client got %s\n", GetClassname() );
 #endif
 	m_iPrimaryAmmoType = m_iSecondaryAmmoType = -1;
+#ifdef EZ2_VR
+	VRInitWeaponConfig( GetClassname() );
+#endif
 
 	// Add this weapon to the weapon registry, and get our index into it
 	// Get weapon data from script file
@@ -778,6 +791,10 @@ bool CBaseCombatWeapon::CanBeSelected( void )
 //-----------------------------------------------------------------------------
 bool CBaseCombatWeapon::HasAmmo( void )
 {
+#if defined( EZ2_VR ) && defined( CLIENT_DLL )
+	if ( EZ2VR_CanSelectEmptyMagazineWeapon( this ) )
+		return true;
+#endif
 	// Weapons with no ammo types can always be selected
 	if ( m_iPrimaryAmmoType == -1 && m_iSecondaryAmmoType == -1  )
 		return true;
@@ -999,6 +1016,9 @@ void CBaseCombatWeapon::MakeTracer( const Vector &vecTracerSrc, const trace_t &t
 
 void CBaseCombatWeapon::GiveTo( CBaseEntity *pOther )
 {
+#if !defined( CLIENT_DLL ) && defined( EZ2_VR )
+	CEZ2VRScopedScriptedPickup vrScriptedPickup;
+#endif
 	DefaultTouch( pOther );
 }
 
@@ -1019,6 +1039,11 @@ void CBaseCombatWeapon::DefaultTouch( CBaseEntity *pOther )
 	if ( !pPlayer )
 		return;
 
+#ifdef EZ2_VR
+	if ( EZ2VR_ShouldBlockAutoTouch( pPlayer ) )
+		return;
+#endif
+
 	if( UTIL_ItemCanBeTouchedByPlayer(this, pPlayer) )
 	{
 		// This makes sure the player could potentially take the object
@@ -1038,6 +1063,28 @@ void CBaseCombatWeapon::DefaultTouch( CBaseEntity *pOther )
 	}
 #endif
 }
+
+#if !defined( CLIENT_DLL ) && defined( EZ2_VR )
+bool CBaseCombatWeapon::VRManualPickup( CBasePlayer *pPlayer )
+{
+	if ( !pPlayer || IsDissolving() )
+		return false;
+
+	if ( UTIL_ItemCanBeTouchedByPlayer( this, pPlayer ) )
+		m_OnCacheInteraction.FireOutput( pPlayer, this );
+
+	if ( HasSpawnFlags( SF_WEAPON_NO_PLAYER_PICKUP ) )
+		return false;
+
+	if ( pPlayer->BumpWeapon( this ) )
+	{
+		OnPickedUp( pPlayer );
+		return true;
+	}
+
+	return false;
+}
+#endif
 
 //---------------------------------------------------------
 // It's OK for base classes to override this completely 
@@ -1565,6 +1612,10 @@ bool CBaseCombatWeapon::SendWeaponAnim( int iActivity )
 //-----------------------------------------------------------------------------
 bool CBaseCombatWeapon::HasAnyAmmo( void )
 {
+#if defined( EZ2_VR ) && defined( CLIENT_DLL )
+	if ( EZ2VR_CanSelectEmptyMagazineWeapon( this ) )
+		return true;
+#endif
 	// If I don't use ammo of any kind, I can always fire
 	if ( !UsesPrimaryAmmo() && !UsesSecondaryAmmo() )
 		return true;
@@ -2856,6 +2907,13 @@ void CBaseCombatWeapon::UpdateAutoFire( void )
 //-----------------------------------------------------------------------------
 void CBaseCombatWeapon::PrimaryAttack( void )
 {
+#if defined( EZ2_VR ) && defined( GAME_DLL )
+	PrimaryAttackWithAim( nullptr, nullptr );
+}
+
+void CBaseCombatWeapon::PrimaryAttackWithAim( const Vector *muzzle, const Vector *forward )
+{
+#endif
 	// If my clip is empty (and I use clips) start reload
 	if ( UsesClipsForAmmo1() && !m_iClip1 ) 
 	{
@@ -2871,7 +2929,10 @@ void CBaseCombatWeapon::PrimaryAttack( void )
 		return;
 	}
 
-	pPlayer->DoMuzzleFlash();
+#if defined( EZ2_VR ) && defined( GAME_DLL )
+	if ( !muzzle )
+#endif
+		pPlayer->DoMuzzleFlash();
 
 	SendWeaponAnim( GetPrimaryAttackActivity() );
 
@@ -2879,9 +2940,18 @@ void CBaseCombatWeapon::PrimaryAttack( void )
 	pPlayer->SetAnimation( PLAYER_ATTACK1 );
 
 	FireBulletsInfo_t info;
-	info.m_vecSrc	 = pPlayer->Weapon_ShootPosition( );
-	
-	info.m_vecDirShooting = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+#if defined( EZ2_VR ) && defined( GAME_DLL )
+	if ( muzzle && forward )
+	{
+		info.m_vecSrc = *muzzle;
+		info.m_vecDirShooting = *forward;
+	}
+	else
+#endif
+	{
+		info.m_vecSrc = pPlayer->Weapon_ShootPosition();
+		info.m_vecDirShooting = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+	}
 
 	// To make the firing framerate independent, we may have to fire more than one bullet here on low-framerate systems, 
 	// especially if the weapon we're firing has a really fast rate of fire.
@@ -2913,6 +2983,10 @@ void CBaseCombatWeapon::PrimaryAttack( void )
 	info.m_flDistance = MAX_TRACE_LENGTH;
 	info.m_iAmmoType = m_iPrimaryAmmoType;
 	info.m_iTracerFreq = 2;
+#if defined( EZ2_VR ) && defined( GAME_DLL )
+	if ( muzzle )
+		info.m_nFlags |= FIRE_BULLETS_TRACER_FROM_SOURCE;
+#endif
 
 #if !defined( CLIENT_DLL )
 	// Fire the bullets
@@ -2931,7 +3005,10 @@ void CBaseCombatWeapon::PrimaryAttack( void )
 	}
 
 	//Add our view kick in
-	AddViewKick();
+#if defined( EZ2_VR ) && defined( GAME_DLL )
+	if ( !muzzle )
+#endif
+		AddViewKick();
 }
 
 //-----------------------------------------------------------------------------
@@ -3554,6 +3631,9 @@ BEGIN_NETWORK_TABLE_NOBASE( CBaseCombatWeapon, DT_LocalWeaponData )
 	SendPropInt( SENDINFO( m_nViewModelIndex ), VIEWMODEL_INDEX_BITS, SPROP_UNSIGNED ),
 
 	SendPropInt( SENDINFO( m_bFlipViewModel ) ),
+#ifdef EZ2_VR
+	SendPropInt( SENDINFO( m_iVRPhysState ), EZ2VR_PHYS_TOTAL_BITS, SPROP_UNSIGNED ),
+#endif
 
 #if defined( TF_DLL )
 	SendPropExclude( "DT_AnimTimeMustBeFirst" , "m_flAnimTime" ),
@@ -3568,6 +3648,9 @@ BEGIN_NETWORK_TABLE_NOBASE( CBaseCombatWeapon, DT_LocalWeaponData )
 	RecvPropInt( RECVINFO( m_nViewModelIndex ) ),
 
 	RecvPropBool( RECVINFO( m_bFlipViewModel ) ),
+#ifdef EZ2_VR
+	RecvPropInt( RECVINFO( m_iVRPhysState ) ),
+#endif
 
 #endif
 END_NETWORK_TABLE()

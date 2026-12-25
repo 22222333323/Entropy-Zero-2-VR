@@ -5,6 +5,9 @@
 //===========================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_hand_grab.h"
+#endif
 #include "const.h"
 #include "baseplayer_shared.h"
 #include "trains.h"
@@ -3906,6 +3909,9 @@ void CBasePlayer::PlayerRunCommand(CUserCmd *ucmd, IMoveHelper *moveHelper)
 	}
 #endif
 	
+#ifdef EZ2_VR
+	EZ2VR_UpdateHandGrabs( *this, *ucmd );
+#endif
 	PlayerMove()->RunCommand(this, ucmd, moveHelper);
 }
 
@@ -6095,6 +6101,9 @@ CBaseEntity	*CBasePlayer::GiveNamedItem( const char *pszName, int iSubType )
 
 	if ( pent != NULL && !(pent->IsMarkedForDeletion()) ) 
 	{
+#ifdef EZ2_VR
+		CEZ2VRScopedScriptedPickup vrScriptedPickup;
+#endif
 		pent->Touch( this );
 	}
 

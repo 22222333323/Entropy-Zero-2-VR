@@ -48,6 +48,10 @@ extern int gmsgFade;
 #define FFADE_MODULATE		0x0004		// Modulate (don't blend)
 #define FFADE_STAYOUT		0x0008		// ignores the duration, stays faded out until new ScreenFade message received
 #define FFADE_PURGE			0x0010		// Purges all other fades, replacing them with this one
+#ifdef EZ2_VR
+#define FFADE_VR_XEN_FLASH	0x0020		// Xen grenade flash; adapt for stereo without changing the message layout
+#define FFADE_VR_XEN_DEATH	0x0040		// Xen vortex death flash
+#endif
 
 #define SCREENFADE_FRACBITS		9		// which leaves 16-this for the integer part
 // This structure is sent over the net to describe a screen fade event

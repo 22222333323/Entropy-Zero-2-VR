@@ -9,6 +9,7 @@
 #include "c_baseviewmodel.h"
 #ifdef EZ2_VR
 #include "vr_manager.h"
+#include "vr_weapon_system.h"
 #endif
 #include "model_types.h"
 #include "hud.h"
@@ -134,6 +135,13 @@ void C_BaseViewModel::FireEvent( const Vector& origin, const QAngle& angles, int
 	C_BaseCombatWeapon *pWeapon = GetActiveWeapon();
 	if ( pWeapon )
 	{
+#ifdef EZ2_VR
+		if ( EZ2VR_ReplacesWeaponViewModel( pWeapon ) &&
+			( event == AE_MUZZLEFLASH || event == CL_EVENT_EJECTBRASS1 ||
+			event == CL_EVENT_MUZZLEFLASH0 || event == CL_EVENT_MUZZLEFLASH1 ||
+			event == CL_EVENT_MUZZLEFLASH2 || event == CL_EVENT_MUZZLEFLASH3 ) )
+			return;
+#endif
 		// NVNT notify the haptics system of our viewmodel's event
 		if ( haptics )
 			haptics->ProcessHapticEvent(4,"Weapons",pWeapon->GetName(),"AnimationEvents",VarArgs("%i",event));
@@ -260,7 +268,7 @@ void C_BaseViewModel::ApplyBoneMatrixTransform( matrix3x4_t& transform )
 bool C_BaseViewModel::ShouldDraw()
 {
 #ifdef EZ2_VR
-	if ( g_EZ2VRManager.ShouldHideFlatViewModel() )
+	if ( g_EZ2VRManager.ShouldHideFlatViewModel() || EZ2VR_ReplacesWeaponViewModel( GetOwningWeapon() ) )
 		return false;
 #endif
 	if ( engine->IsHLTV() )
@@ -438,6 +446,10 @@ extern ConVar muzzleflash_light_projtex;
 //-----------------------------------------------------------------------------
 void C_BaseViewModel::ProcessMuzzleFlashEvent( void )
 {
+#ifdef EZ2_VR
+	if ( EZ2VR_ReplacesWeaponViewModel( GetOwningWeapon() ) )
+		return;
+#endif
 	// The weapon handles this
 	if ( muzzleflash_light_projtex.GetBool() )
 		return;

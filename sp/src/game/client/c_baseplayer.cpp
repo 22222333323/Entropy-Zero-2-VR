@@ -1323,6 +1323,36 @@ void C_BasePlayer::UpdateFlashlight()
 	// The dim light is the flashlight.
 	if ( IsEffectActive( EF_DIMLIGHT ) )
 	{
+#ifdef EZ2_VR
+		const bool bVRNVG = g_EZ2VRManager.IsEnabled() && IsLocalPlayer();
+		if ( bVRNVG )
+		{
+			// In VR, always use Combine Red NVG (head-tracked, no white headlamp beam).
+			if ( m_pFlashlight && !m_pFlashlight->IsNVG() )
+			{
+				delete m_pFlashlight;
+				m_pFlashlight = NULL;
+			}
+			if ( !m_pFlashlight )
+			{
+				m_pFlashlight = new CFlashlightEffect( index, NVG );
+				if ( !m_pFlashlight )
+					return;
+				m_pFlashlight->TurnOn();
+			}
+#ifdef EZ2
+			if ( m_pFlashlight2 )
+			{
+				delete m_pFlashlight2;
+				m_pFlashlight2 = NULL;
+			}
+#endif
+			Vector vecForward, vecRight, vecUp;
+			g_EZ2VRManager.GetHeadVectors( &vecForward, &vecRight, &vecUp );
+			m_pFlashlight->UpdateLight( g_EZ2VRManager.GetHeadOrigin(), vecForward, vecRight, vecUp, FLASHLIGHT_DISTANCE * 4.5f );
+			return;
+		}
+#endif
 		if (!m_pFlashlight)
 		{
 #ifdef EZ

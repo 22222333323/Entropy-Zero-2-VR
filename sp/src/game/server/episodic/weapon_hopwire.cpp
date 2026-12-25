@@ -5,6 +5,9 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_server_weapon.h"
+#endif
 #include "basehlcombatweapon.h"
 #include "player.h"
 #include "gamerules.h"
@@ -19,7 +22,6 @@
 #ifdef EZ2
 #include "ez2/ez2_player.h"
 #endif
-
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
 
@@ -58,6 +60,10 @@ public:
 	bool	Reload( void );
 
 	bool	ShouldDisplayHUDHint() { return true; }
+#ifdef EZ2_VR
+	bool VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action, const Vector &origin,
+		const QAngle &rotation, int rounds ) override;
+#endif
 
 
 	virtual HopwireStyle GetHopwireStyle() { return HOPWIRE_XEN; }
@@ -75,6 +81,13 @@ private:
 	
 	int		m_AttackPaused;
 	bool	m_fDrawbackFinished;
+#ifdef EZ2_VR
+	int		m_iVRThrowAim = EZ2VR_AIM_STOCK;
+	Vector	m_vecVRThrowOrigin = vec3_origin;
+	Vector	m_vecVRThrowVelocity = vec3_origin;
+	bool	m_bVRPinPulled = false;
+	float	m_flVRDryClickTime = 0.0f;
+#endif
 
 	CHandle<CGrenadeHopwire>	m_hActiveHopWire;
 
@@ -88,6 +101,12 @@ BEGIN_DATADESC( CWeaponHopwire )
 	DEFINE_FIELD( m_bRedraw, FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_AttackPaused, FIELD_INTEGER ),
 	DEFINE_FIELD( m_fDrawbackFinished, FIELD_BOOLEAN ),
+#ifdef EZ2_VR
+	DEFINE_FIELD( m_iVRThrowAim, FIELD_INTEGER ),
+	DEFINE_FIELD( m_vecVRThrowOrigin, FIELD_POSITION_VECTOR ),
+	DEFINE_FIELD( m_vecVRThrowVelocity, FIELD_VECTOR ),
+	DEFINE_FIELD( m_bVRPinPulled, FIELD_BOOLEAN ),
+#endif
 	DEFINE_FIELD( m_hActiveHopWire, FIELD_EHANDLE ),
 END_DATADESC()
 
@@ -165,6 +184,11 @@ void CWeaponHopwire::Precache( void )
 //-----------------------------------------------------------------------------
 bool CWeaponHopwire::Deploy( void )
 {
+#ifdef EZ2_VR
+	m_iVRThrowAim = EZ2VR_AIM_STOCK;
+	m_bVRPinPulled = false;
+	m_flVRDryClickTime = 0.0f;
+#endif
 	m_bRedraw = false;
 	m_fDrawbackFinished = false;
 
@@ -180,11 +204,31 @@ bool CWeaponHopwire::Holster( CBaseCombatWeapon *pSwitchingTo )
 	if ( hopwire_trap.GetBool() && m_hActiveHopWire != NULL )
 		return false;
 
+#ifdef EZ2_VR
+	m_bVRPinPulled = false;
+	VRSetPhysState( false, false, false, -1.0f );
+#endif
 	m_bRedraw = false;
 	m_fDrawbackFinished = false;
 
 	return BaseClass::Holster( pSwitchingTo );
 }
+
+#ifdef EZ2_VR
+bool CWeaponHopwire::VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action,
+	const Vector &origin, const QAngle &rotation, int rounds )
+{
+	if ( !VRMagazineProfile( &player ) || player.GetActiveWeapon() != this )
+		return false;
+	if ( action != EZ2VR_PIN_PULL || m_bVRPinPulled || !HasPrimaryAmmo() )
+		return false;
+	m_bVRPinPulled = true;
+	WeaponSound( SPECIAL1 );
+	VREmitEvent( EZ2VR_EVENT_PIN_PULL );
+	VRSetPhysState( true, false, true, 1.0f );
+	return true;
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -385,6 +429,9 @@ void CWeaponHopwire::PrimaryAttack( void )
 	}
 
 	// Note that this is a primary attack and prepare the grenade attack to pause.
+#ifdef EZ2_VR
+	m_iVRThrowAim = EZ2VR_AIM_STOCK;
+#endif
 	m_AttackPaused = GRENADE_PAUSED_PRIMARY;
 	SendWeaponAnim( ACT_VM_PULLBACK_HIGH );
 	
@@ -414,6 +461,84 @@ void CWeaponHopwire::DecrementAmmo( CBaseCombatCharacter *pOwner )
 //-----------------------------------------------------------------------------
 void CWeaponHopwire::ItemPostFrame( void )
 {
+#ifdef EZ2_VR
+	CBasePlayer *pPlayer = ToBasePlayer( GetOwner() );
+	if ( pPlayer && VRMagazineProfile( pPlayer ) )
+	{
+		const bool hasAmmo = HasPrimaryAmmo();
+		const float pinPull = m_bVRPinPulled ? 1.0f : MAX( 0.0f, EZ2VR_GetWeaponRackTravel( this ) );
+		VRSetPhysState( true, !m_bVRPinPulled && hasAmmo, m_bVRPinPulled, pinPull );
+
+		// Allow detonating an active trap immediately via trigger.
+		if ( hopwire_trap.GetBool() && m_hActiveHopWire != NULL )
+		{
+			if ( ( pPlayer->m_afButtonPressed & ( IN_ATTACK | IN_ATTACK2 ) ) && m_flNextPrimaryAttack <= gpGlobals->curtime )
+			{
+				m_hActiveHopWire->Detonate();
+				m_hActiveHopWire = NULL;
+				m_flTimeWeaponIdle = m_flNextPrimaryAttack = m_flNextSecondaryAttack = gpGlobals->curtime + 1.0f;
+			}
+			return;
+		}
+
+		if ( !hasAmmo )
+		{
+			m_bVRPinPulled = false;
+			m_AttackPaused = GRENADE_PAUSED_NO;
+			m_bRedraw = false;
+		}
+		else if ( m_bVRPinPulled )
+		{
+			if ( ( pPlayer->m_nButtons & ( IN_ATTACK | IN_ATTACK2 ) ) && m_AttackPaused == GRENADE_PAUSED_NO &&
+				m_flNextPrimaryAttack <= gpGlobals->curtime )
+			{
+				m_AttackPaused = GRENADE_PAUSED_PRIMARY;
+			}
+			else if ( m_AttackPaused == GRENADE_PAUSED_PRIMARY && !( pPlayer->m_nButtons & ( IN_ATTACK | IN_ATTACK2 ) ) )
+			{
+				Vector forward;
+				m_iVRThrowAim = EZ2VR_ResolveWeaponAim( this, pPlayer, m_vecVRThrowOrigin, forward, &m_vecVRThrowVelocity );
+				m_AttackPaused = GRENADE_PAUSED_NO;
+				if ( m_iVRThrowAim == EZ2VR_AIM_TRACKED )
+				{
+					if ( m_vecVRThrowVelocity.LengthSqr() < Square( 60.0f ) )
+						m_vecVRThrowVelocity += forward * 300.0f;
+					ThrowGrenade( pPlayer );
+					DecrementAmmo( pPlayer );
+					m_bVRPinPulled = false;
+					m_bRedraw = false;
+					m_fDrawbackFinished = false;
+					m_flNextPrimaryAttack = gpGlobals->curtime + 0.5f;
+					m_flNextSecondaryAttack = gpGlobals->curtime + 0.5f;
+					VRBumpShotSerial();
+					VRSetPhysState( true, HasPrimaryAmmo(), false, 0.0f );
+					if ( !HasPrimaryAmmo() && !hopwire_trap.GetBool() )
+						pPlayer->SwitchToNextBestWeapon( this );
+				}
+				else
+				{
+					m_iVRThrowAim = EZ2VR_AIM_STOCK;
+				}
+			}
+		}
+		else if ( ( pPlayer->m_afButtonPressed & ( IN_ATTACK | IN_ATTACK2 ) ) && gpGlobals->curtime >= m_flVRDryClickTime )
+		{
+			WeaponSound( EMPTY );
+			m_flVRDryClickTime = gpGlobals->curtime + 0.35f;
+		}
+		return;
+	}
+	else if ( pPlayer )
+	{
+		VRSetPhysState( false, false, false, -1.0f );
+	}
+	if ( pPlayer && FClassnameIs( this, "weapon_hopwire" ) &&
+		m_AttackPaused == GRENADE_PAUSED_PRIMARY && ( pPlayer->GetButtonReleased() & IN_ATTACK ) )
+	{
+		Vector forward;
+		m_iVRThrowAim = EZ2VR_ResolveWeaponAim( this, pPlayer, m_vecVRThrowOrigin, forward, &m_vecVRThrowVelocity );
+	}
+#endif
 	if( m_fDrawbackFinished )
 	{
 		CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
@@ -425,6 +550,19 @@ void CWeaponHopwire::ItemPostFrame( void )
 			case GRENADE_PAUSED_PRIMARY:
 				if( !(pOwner->m_nButtons & IN_ATTACK) )
 				{
+#ifdef EZ2_VR
+					if ( m_iVRThrowAim != EZ2VR_AIM_STOCK )
+						m_AttackPaused = GRENADE_PAUSED_NO;
+					if ( m_iVRThrowAim == EZ2VR_AIM_BLOCKED )
+					{
+						DevWarning( "VR Xen grenade throw canceled: invalid release pose.\n" );
+						m_flNextPrimaryAttack = m_flNextSecondaryAttack = gpGlobals->curtime;
+						m_bRedraw = true;
+						m_fDrawbackFinished = false;
+						m_iVRThrowAim = EZ2VR_AIM_STOCK;
+						break;
+					}
+#endif
 					SendWeaponAnim( ACT_VM_THROW );
 					m_fDrawbackFinished = false;
 				}
@@ -491,13 +629,24 @@ void CWeaponHopwire::ThrowGrenade( CBasePlayer *pPlayer )
 
 	pPlayer->EyeVectors( &vForward, &vRight, NULL );
 	Vector vecSrc = vecEye + vForward * 18.0f + vRight * 8.0f;
-	CheckThrowPosition( pPlayer, vecEye, vecSrc );
-	vForward[2] += 0.1f;
-
 	Vector vecThrow;
 	pPlayer->GetVelocity( &vecThrow, NULL );
-	vecThrow += vForward * 1200;
-
+#ifdef EZ2_VR
+	if ( m_iVRThrowAim == EZ2VR_AIM_TRACKED )
+	{
+		vecSrc = m_vecVRThrowOrigin;
+		vecThrow += m_vecVRThrowVelocity;
+	}
+	else
+#endif
+	{
+		vForward[2] += 0.1f;
+		vecThrow += vForward * 1200;
+	}
+	CheckThrowPosition( pPlayer, vecEye, vecSrc );
+#ifdef EZ2_VR
+	m_iVRThrowAim = EZ2VR_AIM_STOCK;
+#endif
 #ifndef EZ2
 	m_hActiveHopWire = static_cast<CGrenadeHopwire *> (HopWire_Create( vecSrc, vec3_angle, vecThrow, AngularImpulse(600,random->RandomInt(-1200,1200),0), pPlayer, GRENADE_TIMER, GetWorldModel(), GetSecondaryWorldModel()));
 #else

@@ -8,6 +8,9 @@
 #include "c_weapon__stubs.h"
 #include "basehlcombatweapon_shared.h"
 #include "c_basehlcombatweapon.h"
+#ifdef EZ2_VR
+#include "vr_weapon_system.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -27,8 +30,52 @@ STUB_WEAPON_CLASS( weapon_citizensuitcase, WeaponCitizenSuitcase, C_WeaponCitize
 #ifndef HL2MP
 STUB_WEAPON_CLASS( weapon_ar2, WeaponAR2, C_HLMachineGun );
 STUB_WEAPON_CLASS( weapon_frag, WeaponFrag, C_BaseHLCombatWeapon );
+#ifdef EZ2_VR
+class C_WeaponRPG : public C_BaseHLCombatWeapon
+{
+	DECLARE_CLASS( C_WeaponRPG, C_BaseHLCombatWeapon );
+public:
+	DECLARE_PREDICTABLE();
+	DECLARE_CLIENTCLASS();
+
+	bool m_bVRRocketLoaded = false;
+};
+
+STUB_WEAPON_CLASS_IMPLEMENT( weapon_rpg, C_WeaponRPG );
+IMPLEMENT_CLIENTCLASS_DT( C_WeaponRPG, DT_WeaponRPG, CWeaponRPG )
+	RecvPropBool( RECVINFO( m_bVRRocketLoaded ) ),
+END_RECV_TABLE()
+
+bool EZ2VR_IsRocketLoaded( const C_BaseCombatWeapon *weapon )
+{
+	const auto *rpg = dynamic_cast<const C_WeaponRPG *>( weapon );
+	return rpg && rpg->m_bVRRocketLoaded;
+}
+
+class C_WeaponPistol : public C_BaseHLCombatWeapon
+{
+	DECLARE_CLASS( C_WeaponPistol, C_BaseHLCombatWeapon );
+public:
+	DECLARE_PREDICTABLE();
+	DECLARE_CLIENTCLASS();
+
+	int m_iVRPistolDisplay = 0;
+};
+
+STUB_WEAPON_CLASS_IMPLEMENT( weapon_pistol, C_WeaponPistol );
+IMPLEMENT_CLIENTCLASS_DT( C_WeaponPistol, DT_WeaponPistol, CWeaponPistol )
+	RecvPropInt( RECVINFO( m_iVRPistolDisplay ) ),
+END_RECV_TABLE()
+
+int EZ2VR_GetPistolDisplay( const C_BaseCombatWeapon *weapon )
+{
+	const auto *pistol = dynamic_cast<const C_WeaponPistol *>( weapon );
+	return pistol ? pistol->m_iVRPistolDisplay : 0;
+}
+#else
 STUB_WEAPON_CLASS( weapon_rpg, WeaponRPG, C_BaseHLCombatWeapon );
 STUB_WEAPON_CLASS( weapon_pistol, WeaponPistol, C_BaseHLCombatWeapon );
+#endif
 STUB_WEAPON_CLASS(weapon_manhacktoss, WeaponManhackToss, C_BaseHLCombatWeapon);
 STUB_WEAPON_CLASS( weapon_shotgun, WeaponShotgun, C_BaseHLCombatWeapon );
 STUB_WEAPON_CLASS( weapon_smg1, WeaponSMG1, C_HLSelectFireMachineGun );

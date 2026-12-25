@@ -229,6 +229,11 @@ public:
 	void	NotifyRocketDied( void );
 
 	bool	HasAnyAmmo( void );
+#ifdef EZ2_VR
+	bool HasAmmo() override;
+	bool VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action, const Vector &origin,
+		const QAngle &rotation, int rounds ) override;
+#endif
 
 	void	SuppressGuiding( bool state = true );
 
@@ -258,6 +263,9 @@ public:
 	DECLARE_DATADESC();
 	
 protected:
+#ifdef EZ2_VR
+	CNetworkVar( bool, m_bVRRocketLoaded );
+#endif
 
 	bool				m_bInitialStateUpdate;
 	bool				m_bGuiding;

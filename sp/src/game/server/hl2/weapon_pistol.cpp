@@ -20,6 +20,12 @@
 #include "vstdlib/random.h"
 #include "gamestats.h"
 
+#ifdef EZ2_VR
+#include "vr_hand_grab.h"
+#include "vr_server_weapon.h"
+#include "vr_shared_bridge.h"
+#endif
+
 #ifdef EZ
 #include "beam_shared.h"
 #endif
@@ -73,6 +79,9 @@ public:
 	Activity	GetPrimaryAttackActivity( void );
 
 	virtual bool Reload( void );
+#ifdef EZ2_VR
+	void HandleFireOnEmpty() override;
+#endif
 
 	virtual const Vector& GetBulletSpread( void )
 	{		
@@ -148,10 +157,19 @@ protected:
 	float	m_flLastAttackTime;
 	float	m_flAccuracyPenalty;
 	int		m_nNumShotsFired;
+
+#ifdef EZ2_VR
+private:
+	void VRUpdateMagazineDisplay() override;
+	CNetworkVar( int, m_iVRPistolDisplay );
+#endif
 };
 
 
 IMPLEMENT_SERVERCLASS_ST(CWeaponPistol, DT_WeaponPistol)
+#ifdef EZ2_VR
+	SendPropInt( SENDINFO( m_iVRPistolDisplay ), 8, SPROP_UNSIGNED ),
+#endif
 END_SEND_TABLE()
 
 LINK_ENTITY_TO_CLASS( weapon_pistol, CWeaponPistol );
@@ -354,7 +372,33 @@ CWeaponPistol::CWeaponPistol( void )
 void CWeaponPistol::Precache( void )
 {
 	BaseClass::Precache();
+#ifdef EZ2_VR
+	EZ2VR_PrecacheReloadProps( GetClassname() );
+#endif
 }
+
+#ifdef EZ2_VR
+void CWeaponPistol::VRUpdateMagazineDisplay()
+{
+	int display = m_iVRPistolDisplay & ~( EZ2VR_PISTOL_PHYSICAL | EZ2VR_PISTOL_CHAMBERED );
+	if ( m_bVRWasPhysical )
+		display |= EZ2VR_PISTOL_PHYSICAL | ( m_bVRChambered ? EZ2VR_PISTOL_CHAMBERED : 0 );
+	m_iVRPistolDisplay = display;
+}
+
+void CWeaponPistol::HandleFireOnEmpty()
+{
+	CBasePlayer *player = ToBasePlayer( GetOwner() );
+	if ( !VRMagazineProfile( player ) )
+	{
+		BaseClass::HandleFireOnEmpty();
+		return;
+	}
+	Vector origin, forward;
+	if ( EZ2VR_ResolveWeaponAim( this, player, origin, forward ) == EZ2VR_AIM_TRACKED )
+		DryFire();
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose:
@@ -456,6 +500,20 @@ void CWeaponPistol::DryFire( void )
 //-----------------------------------------------------------------------------
 void CWeaponPistol::PrimaryAttack( void )
 {
+	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
+#ifdef EZ2_VR
+	Vector vrMuzzle, vrForward;
+	const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( this, pOwner, vrMuzzle, vrForward );
+	const bool physical = VRUpdateMagazineState( pOwner );
+	if ( aim == EZ2VR_AIM_BLOCKED || ( physical && aim != EZ2VR_AIM_TRACKED ) )
+		return;
+	if ( physical && !m_bVRChambered )
+	{
+		DryFire();
+		return;
+	}
+#endif
+
 	if ( ( gpGlobals->curtime - m_flLastAttackTime ) > 0.5f )
 	{
 		m_nNumShotsFired = 0;
@@ -473,8 +531,6 @@ void CWeaponPistol::PrimaryAttack( void )
 #endif
 	CSoundEnt::InsertSound( SOUND_COMBAT, GetAbsOrigin(), SOUNDENT_VOLUME_PISTOL, 0.2, GetOwner() );
 
-	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
-
 	if( pOwner )
 	{
 		// Each time the player fires the pistol, reset the view punch. This prevents
@@ -484,7 +540,23 @@ void CWeaponPistol::PrimaryAttack( void )
 		pOwner->ViewPunchReset();
 	}
 
-	BaseClass::PrimaryAttack();
+#ifdef EZ2_VR
+	if ( aim == EZ2VR_AIM_TRACKED )
+	{
+		const int clipBefore = m_iClip1;
+		if ( physical )
+			m_flNextPrimaryAttack = gpGlobals->curtime;
+		PrimaryAttackWithAim( &vrMuzzle, &vrForward );
+		if ( m_iClip1 < clipBefore )
+		{
+			m_iVRPistolDisplay = ( m_iVRPistolDisplay + EZ2VR_PISTOL_SHOT_STEP ) & EZ2VR_PISTOL_DISPLAY_MASK;
+			if ( physical )
+				VRFinishShot();
+		}
+	}
+	else
+#endif
+		BaseClass::PrimaryAttack();
 
 	// Add an accuracy penalty which can move past our maximum penalty time if we're really spastic
 	m_flAccuracyPenalty += PISTOL_ACCURACY_SHOT_PENALTY_TIME;
@@ -553,6 +625,10 @@ void CWeaponPistol::ItemPostFrame( void )
 	}
 	else if ( ( pOwner->m_nButtons & IN_ATTACK ) && ( m_flNextPrimaryAttack < gpGlobals->curtime ) && ( m_iClip1 <= 0 ) )
 	{
+#ifdef EZ2_VR
+		if ( m_bVRWasPhysical )
+			return;
+#endif
 		DryFire();
 	}
 }
@@ -579,6 +655,10 @@ Activity CWeaponPistol::GetPrimaryAttackActivity( void )
 //-----------------------------------------------------------------------------
 bool CWeaponPistol::Reload( void )
 {
+#ifdef EZ2_VR
+	if ( VRUpdateMagazineState( ToBasePlayer( GetOwner() ) ) )
+		return false;
+#endif
 	bool fRet = DefaultReload( GetMaxClip1(), GetMaxClip2(), ACT_VM_RELOAD );
 	if ( fRet )
 	{
@@ -613,6 +693,9 @@ void CWeaponPistol::AddViewKick( void )
 	viewPunch.z = 0.0f;
 
 	//Add it to the view punch
+#ifdef EZ2_VR
+	viewPunch *= GetVRRecoilMultiplier();
+#endif
 	pPlayer->ViewPunch( viewPunch );
 }
 
@@ -682,7 +765,19 @@ public:
 		}
 	}
 
-	int GetMinShotClip() const { return IsDualWielding() ? 20 : 10; }
+	int GetMinShotClip() const
+	{
+#ifdef EZ2_VR
+		return IsDualWielding() ? EZ2VR_PULSE_SHOT_COST * 2 : EZ2VR_PULSE_SHOT_COST;
+#else
+		return IsDualWielding() ? 20 : 10;
+#endif
+	}
+
+#ifdef EZ2_VR
+	bool VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action, const Vector &origin,
+		const QAngle &rotation, int rounds ) override;
+#endif
 
 	virtual const Vector& GetBulletSpread( void )
 	{
@@ -751,6 +846,15 @@ protected:
 	CHandle<CSprite>	m_hChargeSprite2; // For dual pistols
 
 private:
+#ifdef EZ2_VR
+	void VRPulsePostFrame( CBasePlayer &player );
+	void VRCancelPulseCharge();
+	bool m_bVRPulseActive = false;
+	bool m_bVRPulseArmed = false;
+	bool m_bVRPulsePending = false;
+	CNetworkVar( int, m_iVRVentDisplay );
+	CNetworkVar( int, m_iVRPulseShotSerial );
+#endif
 	// For recharging the ammo
 	void			RechargeAmmo();
 	int				m_nAmmoCount = 50;
@@ -851,6 +955,21 @@ void CWeaponPulsePistol::ItemPostFrame( void )
 	// Charge up and fire attack
 	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
 
+#ifdef EZ2_VR
+	if ( VRMagazineProfile( pOwner ) )
+	{
+		VRPulsePostFrame( *pOwner );
+		return;
+	}
+	if ( m_bVRPulseActive )
+	{
+		VRCancelPulseCharge();
+		m_bVRPulseActive = false;
+	}
+	m_iVRVentDisplay = 0;
+	VRSetPhysState( false, false, false, -1.0f );
+#endif
+
 	bool chargePressed = false;
 	switch ( sv_pulse_pistol_style.GetInt() )
 	{
@@ -902,6 +1021,106 @@ void CWeaponPulsePistol::ItemPostFrame( void )
 	BaseClass::ItemPostFrame();
 }
 
+#ifdef EZ2_VR
+void CWeaponPulsePistol::VRCancelPulseCharge()
+{
+	if ( m_iClip2 > 0 )
+	{
+		m_iClip1 = MIN( m_iClip1 + m_iClip2, GetMaxClip1() );
+		m_iClip2 = 0;
+		SetChargeEffectBrightness( 0.0f );
+	}
+	m_flChargeRemainder = 0.0f;
+	m_flLastChargeTime = gpGlobals->curtime;
+	m_bVRPulsePending = m_bVRPulseArmed = false;
+}
+
+void CWeaponPulsePistol::VRPulsePostFrame( CBasePlayer &player )
+{
+	if ( !m_bVRPulseActive )
+	{
+		// A charge started with desktop controls must not fire on entering VR.
+		m_iClip2 = 0;
+		SetChargeEffectBrightness( 0.0f );
+		VRCancelPulseCharge();
+		m_bVRPulseActive = true;
+	}
+	else if ( m_iClip2 > 0 && !m_bVRPulsePending )
+	{
+		// The trigger latch is intentionally not restored from saves.
+		VRCancelPulseCharge();
+	}
+
+	Vector origin, forward;
+	const bool tracked = EZ2VR_ResolveWeaponAim( this, &player, origin, forward ) == EZ2VR_AIM_TRACKED;
+	const float rack = tracked ? EZ2VR_GetWeaponRackTravel( this ) : -1.0f;
+	m_iVRVentDisplay = rack < 0.0f ? 0 : 1 + static_cast<int>( rack * EZ2VR_PULSE_VENT_STEPS + 0.5f );
+	VRSetPhysState( true, true, m_iClip1 >= GetMinShotClip(), rack, false, EZ2VR_IsWeaponTwoHanded( this ), false );
+	if ( !tracked || rack >= 0.0f )
+	{
+		VRCancelPulseCharge();
+		return;
+	}
+
+	if ( !( player.m_nButtons & IN_ATTACK ) )
+	{
+		m_bVRPulseArmed = true;
+		m_nShotsFired = 0;
+		if ( m_bVRPulsePending )
+		{
+			m_flNextPrimaryAttack = gpGlobals->curtime;
+			PrimaryAttack();
+			VRCancelPulseCharge();
+			m_bVRPulseArmed = true;
+		}
+		return;
+	}
+
+	if ( m_bVRPulseArmed )
+	{
+		m_bVRPulseArmed = false;
+		if ( m_flNextPrimaryAttack <= gpGlobals->curtime )
+		{
+			if ( m_iClip1 < GetMinShotClip() )
+				VRDryFire();
+			else
+				m_bVRPulsePending = true;
+		}
+		m_flLastChargeTime = gpGlobals->curtime;
+	}
+	if ( m_bVRPulsePending )
+		ChargeAttack();
+}
+
+bool CWeaponPulsePistol::VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action,
+	const Vector &origin, const QAngle &rotation, int rounds )
+{
+	if ( !VRMagazineProfile( &player ) || player.GetActiveWeapon() != this )
+		return false;
+	if ( action == EZ2VR_RACK_BACK )
+		return true;
+	if ( action != EZ2VR_RACK_FORWARD )
+		return false;
+
+	VRCancelPulseCharge();
+	m_iClip1 = GetMaxClip1();
+	WeaponSound( RELOAD );
+	VREmitEvent( EZ2VR_EVENT_PULSE_RECHARGE );
+	{
+		Vector fwd;
+		AngleVectors( rotation, &fwd );
+		CEffectData sparkData;
+		sparkData.m_vOrigin = origin;
+		sparkData.m_vNormal = fwd;
+		sparkData.m_flMagnitude = 2.0f;
+		sparkData.m_flScale = 1.5f;
+		DispatchEffect( "ElectricSpark", sparkData );
+	}
+	VRSetPhysState( true, true, true, -1.0f, false, false, false );
+	return true;
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: The pulse pistol has a longer dryfire refire time than the 9mm
 //-----------------------------------------------------------------------------
@@ -929,6 +1148,10 @@ void CWeaponPulsePistol::Operator_HandleAnimEvent( animevent_t * pEvent, CBaseCo
 	{
 	case AE_WPN_INCREMENTAMMO:
 	case AE_SLIDERETURN:
+#ifdef EZ2_VR
+		if ( VRMagazineProfile( ToBasePlayer( pOperator ) ) )
+			break;
+#endif
 		m_iClip1 = MAX( m_iClip1, IsDualWielding() ? sv_pulse_pistol_slide_return_charge.GetInt()*2 : sv_pulse_pistol_slide_return_charge.GetInt() );
 		WeaponSound( RELOAD, m_flNextPrimaryAttack );
 		break;
@@ -1035,6 +1258,12 @@ bool CWeaponPulsePistol::Deploy( void )
 //-----------------------------------------------------------------------------
 bool CWeaponPulsePistol::Holster( CBaseCombatWeapon *pSwitchingTo )
 {
+#ifdef EZ2_VR
+	if ( m_bVRPulseActive )
+		VRCancelPulseCharge();
+	m_iVRVentDisplay = 0;
+	VRSetPhysState( false, false, false, -1.0f );
+#endif
 	if (m_iClip2 > 0)
 	{
 		// If there is any charge, play a click
@@ -1054,6 +1283,13 @@ bool CWeaponPulsePistol::Holster( CBaseCombatWeapon *pSwitchingTo )
 //-----------------------------------------------------------------------------
 void CWeaponPulsePistol::RechargeAmmo( void )
 {
+#ifdef EZ2_VR
+	if ( VRMagazineProfile( ToBasePlayer( GetOwner() ) ) )
+	{
+		m_flLastChargeTime = gpGlobals->curtime;
+		return;
+	}
+#endif
 	// If there is a fully charged shot waiting, don't recharge
 	if (m_iClip2 >= GetMaxClip2())
 	{
@@ -1106,6 +1342,15 @@ void CWeaponPulsePistol::RechargeAmmo( void )
 //-----------------------------------------------------------------------------
 void CWeaponPulsePistol::MakeTracer( const Vector &vecTracerSrc, const trace_t &tr, int iTracerType )
 {
+#ifdef EZ2_VR
+	Vector origin, forward;
+	const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( this, ToBasePlayer( GetOwner() ), origin, forward );
+	if ( aim == EZ2VR_AIM_TRACKED && origin.DistToSqr( tr.startpos ) < Square( 0.1f ) )
+	{
+		UTIL_Tracer( origin, tr.endpos, 0, TRACER_DONT_USE_ATTACHMENT, 5000, true, "GaussTracer" );
+		return;
+	}
+#endif
 	float flTracerDist;
 	Vector vecDir;
 	Vector vecEndPos;
@@ -1137,8 +1382,19 @@ void CWeaponPulsePistol::PrimaryAttack( void )
 		if ((UsesClipsForAmmo1() && m_iClip1 == 0) || (!UsesClipsForAmmo1() && !pPlayer->GetAmmoCount( m_iPrimaryAmmoType )))
 			return;
 
+#ifdef EZ2_VR
+		Vector vrMuzzle, vrForward;
+		const EZ2VR_AimResult aim = EZ2VR_SetupWeaponAim( this, pPlayer, vrMuzzle, vrForward, AUTOAIM_SCALE_DEFAULT );
+		const bool physical = VRMagazineProfile( pPlayer ) != nullptr;
+		if ( aim == EZ2VR_AIM_BLOCKED || ( physical && ( aim != EZ2VR_AIM_TRACKED || !m_bVRPulsePending ) ) )
+			return;
+#endif
+
 		m_nNumShotsFired++;
 
+#ifdef EZ2_VR
+		if ( !physical )
+#endif
 		pPlayer->DoMuzzleFlash();
 
 		// To make the firing framerate independent, we may have to fire more than one bullet here on low-framerate systems, 
@@ -1177,7 +1433,11 @@ void CWeaponPulsePistol::PrimaryAttack( void )
 		}
 
 		// Subtract the charge
-		m_iClip1 = MAX(m_iClip1 - GetMinShotClip(), 1); // Never drop the charge below 1
+#ifdef EZ2_VR
+		m_iClip1 = MAX( m_iClip1 - GetMinShotClip(), physical ? 0 : 1 );
+#else
+		m_iClip1 = MAX(m_iClip1 - GetMinShotClip(), 1);
+#endif
 		m_iClip2 = 0;
 
 		m_iPrimaryAttacks++;
@@ -1188,8 +1448,15 @@ void CWeaponPulsePistol::PrimaryAttack( void )
 		// Fire the bullets
 		FireBulletsInfo_t info;
 		info.m_iShots = iBulletsToFire;
+#ifdef EZ2_VR
+		info.m_vecSrc = vrMuzzle;
+		info.m_vecDirShooting = vrForward;
+		if ( aim == EZ2VR_AIM_TRACKED )
+			info.m_nFlags |= FIRE_BULLETS_TRACER_FROM_SOURCE;
+#else
 		info.m_vecSrc = pPlayer->Weapon_ShootPosition();
 		info.m_vecDirShooting = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+#endif
 		info.m_vecSpread = pPlayer->GetAttackSpread(this);
 		info.m_flDistance = MAX_TRACE_LENGTH;
 		info.m_iAmmoType = m_iPrimaryAmmoType;
@@ -1197,8 +1464,19 @@ void CWeaponPulsePistol::PrimaryAttack( void )
 		FireBullets( info );
 
 		//Factor in the view kick
+#ifdef EZ2_VR
+		if ( !physical )
+#endif
 		AddViewKick();
 
+#ifdef EZ2_VR
+		if ( physical )
+		{
+			m_iVRPulseShotSerial = ( m_iVRPulseShotSerial + 1 ) & 0xFF;
+			VRBumpShotSerial();
+		}
+		else
+#endif
 		DoMuzzleFlash();
 
 		CSoundEnt::InsertSound( SOUND_COMBAT, GetAbsOrigin(), SOUNDENT_VOLUME_MACHINEGUN, 0.2, pPlayer );
@@ -1231,6 +1509,28 @@ void CWeaponPulsePistol::PrimaryAttack( void )
 //-----------------------------------------------------------------------------
 void CWeaponPulsePistol::ChargeAttack( void )
 {
+#ifdef EZ2_VR
+	if ( VRMagazineProfile( ToBasePlayer( GetOwner() ) ) )
+	{
+		const float elapsed = MAX( 0.0f, gpGlobals->curtime - m_flLastChargeTime );
+		m_flLastChargeTime = gpGlobals->curtime;
+		const int available = MIN( m_iClip1 - GetMinShotClip(), GetMaxClip2() - m_iClip2 );
+		if ( available <= 0 )
+			return;
+		m_flChargeRemainder += elapsed * 10.0f;
+		const int charge = MIN( available, static_cast<int>( m_flChargeRemainder ) );
+		if ( charge <= 0 )
+			return;
+		if ( m_iClip2 == 0 )
+			WeaponSound( SPECIAL1 );
+		m_flChargeRemainder -= charge;
+		m_iClip2 += charge;
+		m_iClip1 -= charge;
+		StartChargeEffects();
+		SetChargeEffectBrightness( m_iClip2 );
+		return;
+	}
+#endif
 	// Play the slide rack animation if we're trying to charge but have no ammo
 	if ( m_iClip1 <= GetMinShotClip() && m_iClip2 <= 0) {
 		if( m_flNextPrimaryAttack <= gpGlobals->curtime )
@@ -1297,6 +1597,9 @@ void CWeaponPulsePistol::AddViewKick( void )
 	viewPunch.z = 0.0f;
 
 	//Add it to the view punch
+#ifdef EZ2_VR
+	viewPunch *= GetVRRecoilMultiplier();
+#endif
 	pPlayer->ViewPunch( viewPunch );
 }
 
@@ -1432,6 +1735,13 @@ void CWeaponPulsePistol::SecondaryAttack()
 	if (pPlayer == NULL)
 		return;
 
+#ifdef EZ2_VR
+	Vector trackedOrigin, trackedForward;
+	const EZ2VR_AimResult aim = EZ2VR_ResolveWeaponAim( this, pPlayer, trackedOrigin, trackedForward );
+	if ( aim == EZ2VR_AIM_BLOCKED )
+		return;
+#endif
+
 	//DoMuzzleFlash();
 
 	CSoundEnt::InsertSound( SOUND_COMBAT, GetAbsOrigin(), SOUNDENT_VOLUME_MACHINEGUN, 0.2, pPlayer );
@@ -1461,8 +1771,19 @@ void CWeaponPulsePistol::SecondaryAttack()
 	GetVectors( &forward, NULL, NULL );
 	float maxRange = 100.0f;
 
-	Vector vecSrc = pPlayer->Weapon_ShootPosition();
-	Vector vecAim = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+	Vector vecSrc, vecAim;
+#ifdef EZ2_VR
+	if ( aim == EZ2VR_AIM_TRACKED )
+	{
+		vecSrc = trackedOrigin;
+		vecAim = trackedForward;
+	}
+	else
+#endif
+	{
+		vecSrc = pPlayer->Weapon_ShootPosition();
+		vecAim = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+	}
 
 	trace_t tr;
 
@@ -1473,8 +1794,15 @@ void CWeaponPulsePistol::SecondaryAttack()
 
 	if (pBeam != NULL)
 	{
-		pBeam->PointEntInit( tr.endpos, this );
-		pBeam->SetEndAttachment( 1 );
+#ifdef EZ2_VR
+		if ( aim == EZ2VR_AIM_TRACKED )
+			pBeam->PointsInit( tr.endpos, vecSrc );
+		else
+#endif
+		{
+			pBeam->PointEntInit( tr.endpos, this );
+			pBeam->SetEndAttachment( 1 );
+		}
 		pBeam->SetWidth( 3.0 );
 		pBeam->SetEndWidth( 12.8 );
 		pBeam->SetBrightness( 255 );
@@ -1530,12 +1858,20 @@ void CWeaponPulsePistol::CreateBeamBlast( const Vector &vecOrigin )
 //-----------------------------------------------------------------------------
 
 IMPLEMENT_SERVERCLASS_ST(CWeaponPulsePistol, DT_WeaponPulsePistol)
+#ifdef EZ2_VR
+	SendPropExclude( "DT_WeaponPistol", "m_iVRPistolDisplay" ),
+	SendPropInt( SENDINFO( m_iVRVentDisplay ), 9, SPROP_UNSIGNED ),
+	SendPropInt( SENDINFO( m_iVRPulseShotSerial ), 8, SPROP_UNSIGNED ),
+#endif
 END_SEND_TABLE()
 
 LINK_ENTITY_TO_CLASS( weapon_pulsepistol, CWeaponPulsePistol );
 PRECACHE_WEAPON_REGISTER( weapon_pulsepistol );
 
 BEGIN_DATADESC( CWeaponPulsePistol )
+#ifdef EZ2_VR
+	DEFINE_FIELD( m_bVRPulseActive, FIELD_BOOLEAN ),
+#endif
 	DEFINE_FIELD( m_flLastChargeTime, FIELD_TIME ),
 	DEFINE_FIELD( m_flLastChargeSoundTime, FIELD_TIME ),
 	DEFINE_FIELD( m_hChargeSprite, FIELD_EHANDLE ),

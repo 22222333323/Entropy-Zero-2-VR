@@ -5,6 +5,9 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_server_weapon.h"
+#endif
 #include "npcevent.h"
 #include "basehlcombatweapon_shared.h"
 #include "basecombatcharacter.h"
@@ -132,6 +135,13 @@ CCrossbowBolt *CCrossbowBolt::BoltCreate( const Vector &vecOrigin, const QAngle 
 {
 	// Create a new entity with CCrossbowBolt private data
 	CCrossbowBolt *pBolt = (CCrossbowBolt *)CreateEntityByName( "crossbow_bolt" );
+#ifdef EZ2_VR
+	if ( !pBolt )
+	{
+		Warning( "Could not create crossbow_bolt.\n" );
+		return nullptr;
+	}
+#endif
 	UTIL_SetOrigin( pBolt, vecOrigin );
 	pBolt->SetAbsAngles( angAngles );
 	pBolt->Spawn();
@@ -573,6 +583,12 @@ public:
 	virtual void	Drop( const Vector &vecVelocity );
 	virtual bool	Holster( CBaseCombatWeapon *pSwitchingTo = NULL );
 	virtual bool	Reload( void );
+#ifdef EZ2_VR
+	bool VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action, const Vector &origin,
+		const QAngle &rotation, int rounds ) override;
+	bool HasAmmo() override;
+	bool HasAnyAmmo() override;
+#endif
 #ifdef MAPBASE
 	virtual void	Reload_NPC( bool bPlaySound = true );
 #endif
@@ -621,7 +637,11 @@ private:
 	void	StopEffects( void );
 	void	SetSkin( int skinNum );
 	void	CheckZoomToggle( void );
+#ifdef EZ2_VR
+	bool	FireBolt( void );
+#else
 	void	FireBolt( void );
+#endif
 #ifdef MAPBASE
 	void	SetBolt( int iSetting );
 	void	FireNPCBolt( CAI_BaseNPC *pOwner, Vector &vecShootOrigin, Vector &vecShootDir );
@@ -650,6 +670,9 @@ private:
 
 	bool				m_bInZoom;
 	bool				m_bMustReload;
+#ifdef EZ2_VR
+	bool				m_bVRStringCocked = true;
+#endif
 };
 
 LINK_ENTITY_TO_CLASS( weapon_crossbow, CWeaponCrossbow );
@@ -665,6 +688,9 @@ BEGIN_DATADESC( CWeaponCrossbow )
 	DEFINE_FIELD( m_bMustReload,	FIELD_BOOLEAN ),
 	DEFINE_FIELD( m_nChargeState,	FIELD_INTEGER ),
 	DEFINE_FIELD( m_hChargerSprite,	FIELD_EHANDLE ),
+#ifdef EZ2_VR
+	DEFINE_FIELD( m_bVRStringCocked, FIELD_BOOLEAN ),
+#endif
 
 END_DATADESC()
 
@@ -843,13 +869,71 @@ void CWeaponCrossbow::Precache( void )
 	PrecacheModel( CROSSBOW_GLOW_SPRITE2 );
 
 	BaseClass::Precache();
+#ifdef EZ2_VR
+	EZ2VR_PrecacheReloadProps( GetClassname() );
+#endif
 }
+
+#ifdef EZ2_VR
+bool CWeaponCrossbow::HasAmmo()
+{
+	return VRMagazineProfile( ToBasePlayer( GetOwner() ) ) || BaseClass::HasAmmo();
+}
+
+bool CWeaponCrossbow::HasAnyAmmo()
+{
+	return VRMagazineProfile( ToBasePlayer( GetOwner() ) ) || BaseClass::HasAnyAmmo();
+}
+
+bool CWeaponCrossbow::VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action,
+	const Vector &origin, const QAngle &rotation, int rounds )
+{
+	if ( !VRMagazineProfile( &player ) || player.GetActiveWeapon() != this )
+		return false;
+
+	if ( action == EZ2VR_RACK_BACK )
+	{
+		return !m_bVRStringCocked;
+	}
+	if ( action == EZ2VR_RACK_FORWARD )
+	{
+		if ( m_bVRStringCocked )
+			return false;
+		m_bVRStringCocked = true;
+		WeaponSound( SPECIAL1 );
+		VREmitEvent( EZ2VR_EVENT_RACK_CHAMBER );
+		VRSetPhysState( true, m_iClip1 > 0, m_iClip1 > 0, 1.0f, false, EZ2VR_IsWeaponTwoHanded( this ), false );
+		return true;
+	}
+
+	if ( !m_bVRStringCocked || m_iClip1 != 0 || rounds != 1 ||
+		( action != EZ2VR_CHECK_INSERT && action != EZ2VR_INSERT_MAG ) )
+		return false;
+	if ( action == EZ2VR_INSERT_MAG )
+	{
+		AbortReload();
+		m_iClip1 = 1;
+		m_bMustReload = false;
+#ifdef MAPBASE
+		SetBolt( 0 );
+#endif
+		WeaponSound( RELOAD );
+		VREmitEvent( EZ2VR_EVENT_MAG_INSERT );
+		VRSetPhysState( true, true, true, 1.0f, false, EZ2VR_IsWeaponTwoHanded( this ), false );
+	}
+	return true;
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose:
 //-----------------------------------------------------------------------------
 void CWeaponCrossbow::PrimaryAttack( void )
 {
+#ifdef EZ2_VR
+	if ( !FireBolt() )
+		return;
+#else
 	if ( m_bInZoom && g_pGameRules->IsMultiplayer() )
 	{
 //		FireSniperBolt();
@@ -859,6 +943,7 @@ void CWeaponCrossbow::PrimaryAttack( void )
 	{
 		FireBolt();
 	}
+#endif
 
 	// Signal a reload
 	m_bMustReload = true;
@@ -891,6 +976,10 @@ void CWeaponCrossbow::SecondaryAttack( void )
 //-----------------------------------------------------------------------------
 bool CWeaponCrossbow::Reload( void )
 {
+#ifdef EZ2_VR
+	if ( VRMagazineProfile( ToBasePlayer( GetOwner() ) ) )
+		return false;
+#endif
 	if ( BaseClass::Reload() )
 	{
 		m_bMustReload = false;
@@ -942,6 +1031,37 @@ void CWeaponCrossbow::ItemPostFrame( void )
 	// Allow zoom toggling
 	CheckZoomToggle();
 
+#ifdef EZ2_VR
+	CBasePlayer *player = ToBasePlayer( GetOwner() );
+	if ( VRMagazineProfile( player ) )
+	{
+		if ( m_bInReload )
+			AbortReload();
+		const float pull = EZ2VR_GetWeaponRackTravel( this );
+		const float stringPose = m_bVRStringCocked ? 1.0f : ( pull >= 0.0f ? pull : 0.0f );
+		VRSetPhysState( true, m_iClip1 > 0, m_bVRStringCocked && m_iClip1 > 0, stringPose,
+			false, EZ2VR_IsWeaponTwoHanded( this ), false );
+		if ( ( player->m_nButtons & IN_ATTACK ) && m_flNextPrimaryAttack <= gpGlobals->curtime )
+		{
+			Vector origin, forward;
+			if ( EZ2VR_ResolveWeaponAim( this, player, origin, forward ) == EZ2VR_AIM_TRACKED )
+			{
+				if ( m_bVRStringCocked && m_iClip1 > 0 )
+					PrimaryAttack();
+				else
+				{
+					WeaponSound( EMPTY );
+					m_flNextPrimaryAttack = gpGlobals->curtime + 0.2f;
+				}
+			}
+		}
+		else
+			WeaponIdle();
+		return;
+	}
+	VRSetPhysState( false, false, false, -1.0f );
+#endif
+
 	if ( m_bMustReload && HasWeaponIdleTimeElapsed() )
 	{
 		Reload();
@@ -953,10 +1073,18 @@ void CWeaponCrossbow::ItemPostFrame( void )
 //-----------------------------------------------------------------------------
 // Purpose: 
 //-----------------------------------------------------------------------------
+#ifdef EZ2_VR
+bool CWeaponCrossbow::FireBolt( void )
+#else
 void CWeaponCrossbow::FireBolt( void )
+#endif
 {
 	if ( m_iClip1 <= 0 )
 	{
+#ifdef EZ2_VR
+		if ( VRMagazineProfile( ToBasePlayer( GetOwner() ) ) )
+			return false;
+#endif
 		if ( !m_bFireOnEmpty )
 		{
 			Reload();
@@ -967,18 +1095,29 @@ void CWeaponCrossbow::FireBolt( void )
 			m_flNextPrimaryAttack = 0.15;
 		}
 
+#ifdef EZ2_VR
+		return false;
+#else
 		return;
+#endif
 	}
 
 	CBasePlayer *pOwner = ToBasePlayer( GetOwner() );
 	
-	if ( pOwner == NULL )
+#ifdef EZ2_VR
+	if ( !pOwner )
+		return false;
+	Vector vecSrc, vecAiming;
+	const auto aim = EZ2VR_SetupWeaponAim( this, pOwner, vecSrc, vecAiming, 0 );
+	if ( aim == EZ2VR_AIM_BLOCKED || ( VRMagazineProfile( pOwner ) && aim != EZ2VR_AIM_TRACKED ) )
+		return false;
+#else
+	if ( !pOwner )
 		return;
-
+	Vector vecAiming = pOwner->GetAutoaimVector( 0 );
+	Vector vecSrc = pOwner->Weapon_ShootPosition();
+#endif
 	pOwner->RumbleEffect( RUMBLE_357, 0, RUMBLE_FLAG_RESTART );
-
-	Vector vecAiming	= pOwner->GetAutoaimVector( 0 );
-	Vector vecSrc		= pOwner->Weapon_ShootPosition();
 
 	QAngle angAiming;
 	VectorAngles( vecAiming, angAiming );
@@ -1001,6 +1140,15 @@ void CWeaponCrossbow::FireBolt( void )
 #endif
 
 	CCrossbowBolt *pBolt = CCrossbowBolt::BoltCreate( vecSrc, angAiming, pOwner );
+#ifdef EZ2_VR
+	if ( !pBolt )
+		return false;
+	if ( VRMagazineProfile( pOwner ) )
+	{
+		m_bVRStringCocked = false;
+		VRBumpShotSerial();
+	}
+#endif
 
 	if ( pOwner->GetWaterLevel() == 3 )
 	{
@@ -1017,7 +1165,11 @@ void CWeaponCrossbow::FireBolt( void )
 	SetBolt( 1 );
 #endif
 
+#ifdef EZ2_VR
+	pOwner->ViewPunch( QAngle( -2, 0, 0 ) * GetVRRecoilMultiplier() );
+#else
 	pOwner->ViewPunch( QAngle( -2, 0, 0 ) );
+#endif
 
 	WeaponSound( SINGLE );
 	WeaponSound( SPECIAL2 );
@@ -1036,6 +1188,9 @@ void CWeaponCrossbow::FireBolt( void )
 
 	DoLoadEffect();
 	SetChargerState( CHARGER_STATE_DISCHARGE );
+#ifdef EZ2_VR
+	return true;
+#endif
 }
 
 #ifdef MAPBASE
@@ -1062,6 +1217,10 @@ void CWeaponCrossbow::FireNPCBolt( CAI_BaseNPC *pOwner, Vector &vecShootOrigin, 
 	VectorAngles( vecShootDir, angAiming );
 
 	CCrossbowBolt *pBolt = CCrossbowBolt::BoltCreate( vecShootOrigin, angAiming, pOwner );
+#ifdef EZ2_VR
+	if ( !pBolt )
+		return;
+#endif
 
 	if ( pOwner->GetWaterLevel() == 3 )
 	{

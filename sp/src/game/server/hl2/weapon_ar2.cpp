@@ -6,6 +6,9 @@
 //=============================================================================//
 
 #include "cbase.h"
+#ifdef EZ2_VR
+#include "vr_server_weapon.h"
+#endif
 #include "basecombatweapon.h"
 #include "npcevent.h"
 #include "basecombatcharacter.h"
@@ -232,6 +235,9 @@ CWeaponAR2::CWeaponAR2( )
 void CWeaponAR2::Precache( void )
 {
 	BaseClass::Precache();
+#ifdef EZ2_VR
+	EZ2VR_PrecacheReloadProps( GetClassname() );
+#endif
 
 	UTIL_PrecacheOther( "prop_combine_ball" );
 	UTIL_PrecacheOther( "env_entity_dissolver" );
@@ -378,6 +384,16 @@ void CWeaponAR2::DelayedAttack( void )
 	if ( pOwner == NULL )
 		return;
 
+#ifdef EZ2_VR
+	Vector vecSrc, vecAiming;
+	const EZ2VR_AimResult aim = EZ2VR_SetupWeaponAim( this, pOwner, vecSrc, vecAiming, AUTOAIM_SCALE_DEFAULT );
+	if ( aim == EZ2VR_AIM_BLOCKED )
+	{
+		SendWeaponAnim( ACT_VM_IDLE );
+		return;
+	}
+#endif
+
 	// Deplete the clip completely
 	SendWeaponAnim( ACT_VM_SECONDARYATTACK );
 	m_flNextSecondaryAttack = pOwner->m_flNextAttack = gpGlobals->curtime + SequenceDuration();
@@ -391,8 +407,10 @@ void CWeaponAR2::DelayedAttack( void )
 	pOwner->RumbleEffect(RUMBLE_SHOTGUN_DOUBLE, 0, RUMBLE_FLAG_RESTART );
 
 	// Fire the bullets
-	Vector vecSrc	 = pOwner->Weapon_ShootPosition( );
+#ifndef EZ2_VR
+	Vector vecSrc = pOwner->Weapon_ShootPosition();
 	Vector vecAiming = pOwner->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+#endif
 	Vector impactPoint = vecSrc + ( vecAiming * MAX_TRACE_LENGTH );
 
 	// Fire the bullets
@@ -415,15 +433,25 @@ void CWeaponAR2::DelayedAttack( void )
 	UTIL_ScreenFade( pOwner, white, 0.1, 0, FFADE_IN  );
 	
 	//Disorient the player
-	QAngle angles = pOwner->GetLocalAngles();
+#ifdef EZ2_VR
+	if ( aim == EZ2VR_AIM_TRACKED )
+	{
+		VRBumpShotSerial();
+		pOwner->ViewPunch( QAngle( random->RandomInt( -12, -8 ), random->RandomInt( 1, 2 ), 0 ) * GetVRRecoilMultiplier() );
+	}
+	else
+#endif
+	{
+		QAngle angles = pOwner->GetLocalAngles();
 
-	angles.x += random->RandomInt( -4, 4 );
-	angles.y += random->RandomInt( -4, 4 );
-	angles.z = 0;
+		angles.x += random->RandomInt( -4, 4 );
+		angles.y += random->RandomInt( -4, 4 );
+		angles.z = 0;
 
-	pOwner->SnapEyeAngles( angles );
-	
-	pOwner->ViewPunch( QAngle( random->RandomInt( -12, -8 ), random->RandomInt( 1, 2 ), 0 ) );
+		pOwner->SnapEyeAngles( angles );
+		
+		pOwner->ViewPunch( QAngle( random->RandomInt( -12, -8 ), random->RandomInt( 1, 2 ), 0 ) );
+	}
 
 #ifndef EZ1
 	// Decrease ammo
@@ -510,6 +538,10 @@ bool CWeaponAR2::CanHolster( void )
 //-----------------------------------------------------------------------------
 bool CWeaponAR2::Reload( void )
 {
+#ifdef EZ2_VR
+	if ( VRUpdateMagazineState( ToBasePlayer( GetOwner() ) ) )
+		return false;
+#endif
 	if ( m_bShotDelayed )
 		return false;
 
@@ -748,6 +780,9 @@ const WeaponProficiencyInfo_t *CWeaponAR2::GetProficiencyValues()
 }
 
 #ifdef EZ2
+#ifdef EZ2_VR
+extern ConVar vr_ar2_proto_require_twohand;
+#endif
 ConVar	sk_plr_dmg_ar2_proto( "sk_plr_dmg_ar2_proto", "16", FCVAR_REPLICATED );
 ConVar	sk_npc_dmg_ar2_proto( "sk_npc_dmg_ar2_proto", "8", FCVAR_REPLICATED );
 
@@ -770,6 +805,26 @@ CWeaponAR2Proto::CWeaponAR2Proto()
 	m_nBurstMax = 0;
 }
 
+#ifdef EZ2_VR
+bool CWeaponAR2Proto::VRApplyMagazineAction( CBasePlayer &player, EZ2VR_MagazineAction action,
+	const Vector &origin, const QAngle &rotation, int rounds )
+{
+	if ( !BaseClass::VRApplyMagazineAction( player, action, origin, rotation, rounds ) )
+		return false;
+	if ( action == EZ2VR_RACK_FORWARD )
+	{
+		// Emit cooling-vent discharge sparks when completing the Prototype AR2 manual vent cycle.
+		Vector fwd;
+		AngleVectors( rotation, &fwd );
+		CEffectData data;
+		data.m_vOrigin = origin;
+		data.m_vNormal = fwd;
+		DispatchEffect( "AR2Impact", data );
+	}
+	return true;
+}
+#endif
+
 //-----------------------------------------------------------------------------
 // Purpose: BREADMAN --- This overrides the primaryfire function to suit the mod - Breadman
 // Input  : &info - 
@@ -778,6 +833,18 @@ void CWeaponAR2Proto::PrimaryAttack( void )
 {
 	if (CBasePlayer *pPlayer = ToBasePlayer(GetOwner()))
 	{
+#ifdef EZ2_VR
+		Vector vecSrc, vecAiming;
+		const EZ2VR_AimResult aim = EZ2VR_SetupWeaponAim( this, pPlayer, vecSrc, vecAiming, AUTOAIM_SCALE_DEFAULT );
+		const bool physical = VRUpdateMagazineState( pPlayer );
+		if ( aim == EZ2VR_AIM_BLOCKED || ( physical && aim != EZ2VR_AIM_TRACKED ) )
+			return;
+		if ( physical && ( !m_bVRChambered || ( vr_ar2_proto_require_twohand.GetBool() && !EZ2VR_IsWeaponTwoHanded( this ) ) ) )
+		{
+			VRDryFire();
+			return;
+		}
+#endif
 		SendWeaponAnim( GetPrimaryAttackActivity() );
 		WeaponSound( SINGLE );
 		
@@ -788,9 +855,20 @@ void CWeaponAR2Proto::PrimaryAttack( void )
 		{
 			FireBulletsInfo_t info;
 			info.m_iShots = 1;
+#ifdef EZ2_VR
+			info.m_vecSrc = vecSrc;
+			info.m_vecDirShooting = vecAiming;
+			if ( aim == EZ2VR_AIM_TRACKED )
+				info.m_nFlags |= FIRE_BULLETS_TRACER_FROM_SOURCE;
+#else
 			info.m_vecSrc = pPlayer->Weapon_ShootPosition();
 			info.m_vecDirShooting = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+#endif
 			info.m_vecSpread = pPlayer->GetAttackSpread( this );
+#ifdef EZ2_VR
+			if ( aim == EZ2VR_AIM_TRACKED )
+				info.m_vecSpread *= GetVRRecoilMultiplier();
+#endif
 			info.m_flDistance = MAX_TRACE_LENGTH;
 			info.m_iAmmoType = m_iPrimaryAmmoType;
 			info.m_iTracerFreq = 2;
@@ -808,9 +886,20 @@ void CWeaponAR2Proto::PrimaryAttack( void )
 		{
 			FireBulletsInfo_t info;
 			info.m_iShots = 2;
+#ifdef EZ2_VR
+			info.m_vecSrc = vecSrc;
+			info.m_vecDirShooting = vecAiming;
+			if ( aim == EZ2VR_AIM_TRACKED )
+				info.m_nFlags |= FIRE_BULLETS_TRACER_FROM_SOURCE;
+#else
 			info.m_vecSrc = pPlayer->Weapon_ShootPosition();
 			info.m_vecDirShooting = pPlayer->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+#endif
 			info.m_vecSpread = pPlayer->GetAttackSpread( this );
+#ifdef EZ2_VR
+			if ( aim == EZ2VR_AIM_TRACKED )
+				info.m_vecSpread *= GetVRRecoilMultiplier();
+#endif
 			info.m_flDistance = MAX_TRACE_LENGTH;
 			info.m_iAmmoType = m_iPrimaryAmmoType;
 			info.m_iTracerFreq = 2;
@@ -830,6 +919,10 @@ void CWeaponAR2Proto::PrimaryAttack( void )
 		gamestats->Event_WeaponFired(pPlayer, false, GetClassname());
 
 		m_iClip1 = m_iClip1 - 1;
+#ifdef EZ2_VR
+		if ( physical )
+			VRFinishShot();
+#endif
 
 		AddViewKick();
 
@@ -865,6 +958,16 @@ void CWeaponAR2Proto::DelayedAttack( void )
 	if ( pOwner == NULL )
 		return;
 
+#ifdef EZ2_VR
+	Vector vecSrc, vecAiming;
+	const EZ2VR_AimResult aim = EZ2VR_SetupWeaponAim( this, pOwner, vecSrc, vecAiming, AUTOAIM_SCALE_DEFAULT );
+	if ( aim == EZ2VR_AIM_BLOCKED )
+	{
+		SendWeaponAnim( ACT_VM_IDLE );
+		return;
+	}
+#endif
+
 	// Deplete the clip completely
 	SendWeaponAnim( ACT_VM_SECONDARYATTACK );
 	m_flNextSecondaryAttack = pOwner->m_flNextAttack = gpGlobals->curtime + SequenceDuration();
@@ -878,8 +981,10 @@ void CWeaponAR2Proto::DelayedAttack( void )
 	pOwner->RumbleEffect(RUMBLE_SHOTGUN_DOUBLE, 0, RUMBLE_FLAG_RESTART );
 
 	// Fire the bullets
-	Vector vecSrc	 = pOwner->Weapon_ShootPosition( );
+#ifndef EZ2_VR
+	Vector vecSrc = pOwner->Weapon_ShootPosition();
 	Vector vecAiming = pOwner->GetAutoaimVector( AUTOAIM_SCALE_DEFAULT );
+#endif
 	Vector impactPoint = vecSrc + ( vecAiming * MAX_TRACE_LENGTH );
 
 	// Fire the bullets
@@ -898,15 +1003,25 @@ void CWeaponAR2Proto::DelayedAttack( void )
 	UTIL_ScreenFade( pOwner, white, 0.1, 0, FFADE_IN  );
 	
 	//Disorient the player
-	QAngle angles = pOwner->GetLocalAngles();
+#ifdef EZ2_VR
+	if ( aim == EZ2VR_AIM_TRACKED )
+	{
+		VRBumpShotSerial();
+		pOwner->ViewPunch( QAngle( random->RandomInt( -8, -12 ), random->RandomInt( 1, 2 ), 0 ) * GetVRRecoilMultiplier() );
+	}
+	else
+#endif
+	{
+		QAngle angles = pOwner->GetLocalAngles();
 
-	angles.x += random->RandomInt( -4, 4 );
-	angles.y += random->RandomInt( -4, 4 );
-	angles.z = 0;
+		angles.x += random->RandomInt( -4, 4 );
+		angles.y += random->RandomInt( -4, 4 );
+		angles.z = 0;
 
-	pOwner->SnapEyeAngles( angles );
-	
-	pOwner->ViewPunch( QAngle( random->RandomInt( -8, -12 ), random->RandomInt( 1, 2 ), 0 ) );
+		pOwner->SnapEyeAngles( angles );
+		
+		pOwner->ViewPunch( QAngle( random->RandomInt( -8, -12 ), random->RandomInt( 1, 2 ), 0 ) );
+	}
 
 	// Can shoot again immediately
 	m_flNextPrimaryAttack = gpGlobals->curtime + 1.0f;
@@ -928,6 +1043,18 @@ void CWeaponAR2Proto::SecondaryAttack( void )
 {
 	if ( m_bShotDelayed )
 		return;
+
+#ifdef EZ2_VR
+	if ( CBasePlayer *pVRPlayer = ToBasePlayer( GetOwner() ) )
+	{
+		if ( VRUpdateMagazineState( pVRPlayer ) && vr_ar2_proto_require_twohand.GetBool() &&
+			!EZ2VR_IsWeaponTwoHanded( this ) )
+		{
+			VRDryFire();
+			return;
+		}
+	}
+#endif
 
 	// Cannot fire underwater
 	if ( GetOwner() && GetOwner()->GetWaterLevel() == 3 )

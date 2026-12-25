@@ -17,6 +17,9 @@
 #include "c_rumble.h"
 // NVNT haptics interface system
 #include "haptics/ihaptics.h"
+#ifdef EZ2_VR
+#include "vr_manager.h"
+#endif
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -111,6 +114,10 @@ public:
 	virtual void	Save( ISave *pSave );
 	virtual void	Restore( IRestore *pRestore, bool fCreatePlayers );
 
+#ifdef EZ2_VR
+	void GetStereoFadeColor( byte ( &color )[4] );
+#endif
+
 private:
 
 	void ClearAllShakes();
@@ -124,6 +131,12 @@ private:
 
 	int							m_FadeColorRGBA[4];
 	bool						m_bModulate;
+
+#ifdef EZ2_VR
+	int m_nStereoFadeFrame = -1;
+	byte m_StereoFadeColor[4] = {};
+	float m_flNextVRShakeHaptic = 0.0f;
+#endif
 
 	friend void CC_Shake_Stop();
 };
@@ -193,11 +206,23 @@ void CViewEffects::LevelInit( void )
 {
 	ClearAllShakes();
 	ClearAllFades();
+#ifdef EZ2_VR
+	m_nStereoFadeFrame = -1;
+	m_flNextVRShakeHaptic = 0.0f;
+#endif
 }
 
 
 static ConVar shake_show( "shake_show", "0", 0, "Displays a list of the active screen shakes." );
 static ConCommand shake_stop("shake_stop", CC_Shake_Stop, "Stops all active screen shakes.\n", FCVAR_CHEAT );
+#ifdef EZ2_VR
+static ConVar ez2vr_shake_scale( "ez2vr_shake_scale", "0.08", FCVAR_ARCHIVE,
+	"VR translational camera shake scale (0 = off; HMD roll shake is always disabled in VR).", true, 0.0f, true, 0.5f );
+static ConVar ez2vr_shake_max_offset( "ez2vr_shake_max_offset", "0.45", FCVAR_ARCHIVE,
+	"Maximum VR camera shake translation displacement in inches.", true, 0.0f, true, 2.0f );
+static ConVar ez2vr_shake_haptics( "ez2vr_shake_haptics", "1", FCVAR_ARCHIVE,
+	"Convert camera shakes into dual-controller VR haptic rumble." );
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: Stops all active screen shakes.
@@ -329,6 +354,21 @@ void CViewEffects::CalcShake( void )
 
 	// Feed this to the rumble system!
 	UpdateScreenShakeRumble( flRumbleAngle );
+
+#ifdef EZ2_VR
+	if ( g_EZ2VRManager.IsEnabled() && ez2vr_shake_haptics.GetBool() )
+	{
+		const float shakeMag = m_vecShakeAppliedOffset.Length() + fabsf( m_flShakeAppliedAngle ) * 2.5f + fabsf( flRumbleAngle ) * 1.5f;
+		if ( shakeMag > 0.35f && gpGlobals->realtime >= m_flNextVRShakeHaptic )
+		{
+			const float amp = clamp( shakeMag / 9.0f, 0.14f, 0.92f );
+			const float freq = clamp( 55.0f + shakeMag * 4.5f, 55.0f, 130.0f );
+			g_EZ2VRManager.TriggerHaptic( 0, 0.075f, freq, amp );
+			g_EZ2VRManager.TriggerHaptic( 1, 0.075f, freq, amp );
+			m_flNextVRShakeHaptic = gpGlobals->realtime + 0.06f;
+		}
+	}
+#endif
 }
 
 
@@ -341,6 +381,24 @@ void CViewEffects::CalcShake( void )
 //-----------------------------------------------------------------------------
 void CViewEffects::ApplyShake( Vector& origin, QAngle& angles, float factor )
 {
+#ifdef EZ2_VR
+	if ( g_EZ2VRManager.IsEnabled() )
+	{
+		// VR comfort: never roll HMD angles.z; apply tightly clamped micro-translation only.
+		const float scale = ez2vr_shake_scale.GetFloat();
+		const float maxOffset = ez2vr_shake_max_offset.GetFloat();
+		if ( scale > 0.0f && maxOffset > 0.0f )
+		{
+			Vector delta = m_vecShakeAppliedOffset * ( factor * scale );
+			delta.z *= 0.65f;
+			const float len = delta.Length();
+			if ( len > maxOffset )
+				delta *= ( maxOffset / len );
+			origin += delta;
+		}
+		return;
+	}
+#endif
 	VectorMA( origin, factor, m_vecShakeAppliedOffset, origin );
 	angles.z += m_flShakeAppliedAngle * factor;
 }
@@ -634,6 +692,55 @@ void CViewEffects::GetFadeParams( byte *r, byte *g, byte *b, byte *a, bool *blen
 	*a = m_FadeColorRGBA[3];
 	*blend = m_bModulate;
 }
+
+#ifdef EZ2_VR
+void CViewEffects::GetStereoFadeColor( byte ( &color )[4] )
+{
+	if ( m_nStereoFadeFrame != gpGlobals->framecount )
+	{
+		m_nStereoFadeFrame = gpGlobals->framecount;
+
+		C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
+		const bool alive = pPlayer && pPlayer->IsAlive();
+
+		for ( int i = m_FadeList.Count() - 1; i >= 0; --i )
+		{
+			screenfade_t *pFade = m_FadeList[i];
+			if ( !( pFade->Flags & ( FFADE_VR_XEN_FLASH | FFADE_VR_XEN_DEATH ) ) )
+				continue;
+
+			const bool deathFade = ( pFade->Flags & FFADE_VR_XEN_DEATH ) != 0;
+			if ( pPlayer && alive == deathFade )
+			{
+				m_FadeList.Remove( i );
+				delete pFade;
+				continue;
+			}
+
+			if ( deathFade && ( pFade->Flags & FFADE_STAYOUT ) )
+			{
+				// Flip the stock fade-to-green into a brief flash at the original deadline.
+				const byte alpha = MIN( pFade->alpha, 140 );
+				pFade->Speed = pFade->alpha ? -pFade->Speed * alpha / pFade->alpha : 0.0f;
+				pFade->alpha = alpha;
+				pFade->Flags = ( pFade->Flags & ~( FFADE_OUT | FFADE_STAYOUT ) ) | FFADE_IN;
+				pFade->Reset = pFade->End;
+			}
+		}
+
+		bool blend;
+		GetFadeParams( &m_StereoFadeColor[0], &m_StereoFadeColor[1], &m_StereoFadeColor[2], &m_StereoFadeColor[3], &blend );
+	}
+
+	for ( int i = 0; i < 4; ++i )
+		color[i] = m_StereoFadeColor[i];
+}
+
+void EZ2VR_GetStereoFadeColor( byte ( &color )[4] )
+{
+	g_ViewEffects.GetStereoFadeColor( color );
+}
+#endif
 
 //-----------------------------------------------------------------------------
 // Purpose: 

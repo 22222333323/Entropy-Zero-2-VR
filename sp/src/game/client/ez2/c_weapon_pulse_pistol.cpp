@@ -12,6 +12,9 @@
 #include "materialsystem/imaterial.h"
 #include "materialsystem/imaterialvar.h"
 #include "baseviewmodel_shared.h"
+#ifdef EZ2_VR
+#include "vr_weapon_system.h"
+#endif
 
 class C_WeaponPulsePistol : public C_BaseHLCombatWeapon
 {
@@ -37,12 +40,34 @@ public:
 	// Used by muzzle flash data, since clip2 is 0 by the time it's used
 	// Note that this is reset once the data is obtained
 	float	m_flLastCharge;
+#ifdef EZ2_VR
+	int m_iVRVentDisplay = 0;
+	int m_iVRPulseShotSerial = 0;
+#endif
 };
 
 LINK_ENTITY_TO_CLASS( weapon_pulsepistol, C_WeaponPulsePistol );
 
 IMPLEMENT_CLIENTCLASS_DT( C_WeaponPulsePistol, DT_WeaponPulsePistol, CWeaponPulsePistol )
+#ifdef EZ2_VR
+	RecvPropInt( RECVINFO( m_iVRVentDisplay ) ),
+	RecvPropInt( RECVINFO( m_iVRPulseShotSerial ) ),
+#endif
 END_RECV_TABLE()
+
+#ifdef EZ2_VR
+int EZ2VR_GetPulseVentDisplay( const C_BaseCombatWeapon *weapon )
+{
+	const auto *pulse = dynamic_cast<const C_WeaponPulsePistol *>( weapon );
+	return pulse ? pulse->m_iVRVentDisplay : 0;
+}
+
+int EZ2VR_GetPulseShotSerial( const C_BaseCombatWeapon *weapon )
+{
+	const auto *pulse = dynamic_cast<const C_WeaponPulsePistol *>( weapon );
+	return pulse ? pulse->m_iVRPulseShotSerial : 0;
+}
+#endif
 
 BEGIN_PREDICTION_DATA( C_WeaponPulsePistol )
 END_PREDICTION_DATA()

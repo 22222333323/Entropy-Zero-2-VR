@@ -18,6 +18,9 @@
 #include "baseviewmodel_shared.h"
 #include "weapon_proficiency.h"
 #include "utlmap.h"
+#ifdef EZ2_VR
+#include "vr_base_weapon.h"
+#endif
 
 #if defined( CLIENT_DLL )
 #define CBaseCombatWeapon C_BaseCombatWeapon
@@ -249,6 +252,9 @@ public:
 	virtual void			SetPickupTouch( void );
 	virtual void 			DefaultTouch( CBaseEntity *pOther );	// default weapon touch
 	virtual void			GiveTo( CBaseEntity *pOther );
+#if !defined( CLIENT_DLL ) && defined( EZ2_VR )
+	bool					VRManualPickup( CBasePlayer *pPlayer );
+#endif
 
 	// HUD Hints
 	virtual bool			ShouldDisplayAltFireHUDHint();
@@ -335,6 +341,9 @@ public:
 
 	// Weapon firing
 	virtual void			PrimaryAttack( void );						// do "+ATTACK"
+#if defined( EZ2_VR ) && defined( GAME_DLL )
+	void					PrimaryAttackWithAim( const Vector *muzzle, const Vector *forward );
+#endif
 	virtual void			SecondaryAttack( void ) { return; }			// do "+ATTACK2"
 
 	// Firing animations
@@ -756,6 +765,36 @@ public:
 	EHANDLE					m_hLocker;				// Who locked this weapon.
 
 	CNetworkVar( bool, m_bFlipViewModel );
+
+#ifdef EZ2_VR
+	CBaseVRWeapon &GetVRWeapon() { return m_VRWeapon; }
+	const CBaseVRWeapon &GetVRWeapon() const { return m_VRWeapon; }
+	void VRInitWeaponConfig( const char *classname ) { m_VRWeapon.VRInitWeaponConfig( classname ); }
+	const VRWeaponConfig_t *GetVRConfig() const { return m_VRWeapon.GetVRConfig(); }
+	bool HasVRForegrip() const { return m_VRWeapon.HasVRForegrip(); }
+	bool IsVRTwoHanded() const { return m_VRWeapon.IsVRTwoHanded(); }
+	void SetVRTwoHanded( bool bActive ) { m_VRWeapon.SetVRTwoHanded( bActive ); }
+	float GetVRRecoilMultiplier() const { return m_VRWeapon.GetVRRecoilMultiplier(); }
+	bool IsVRChambered() const { return m_VRWeapon.IsVRChambered(); }
+	void SetVRChambered( bool bChambered ) { m_VRWeapon.SetVRChambered( bChambered ); }
+	bool IsVRMagazineInserted() const { return m_VRWeapon.IsVRMagazineInserted(); }
+	void SetVRMagazineInserted( bool bInserted ) { m_VRWeapon.SetVRMagazineInserted( bInserted ); }
+	bool IsVRSlideLockedBack() const { return m_VRWeapon.IsVRSlideLockedBack(); }
+	void SetVRSlideLockedBack( bool bLocked ) { m_VRWeapon.SetVRSlideLockedBack( bLocked ); }
+	float GetVRSlideProgress() const { return m_VRWeapon.GetVRSlideProgress(); }
+	void SetVRSlideProgress( float flProgress ) { m_VRWeapon.SetVRSlideProgress( flProgress ); }
+	void ComputeVRGripPose( const matrix3x4_t &handWorld, matrix3x4_t &outWeaponRoot ) const { m_VRWeapon.ComputeVRGripPose( handWorld, outWeaponRoot ); }
+
+	CBaseVRWeapon m_VRWeapon;
+	CNetworkVar( int, m_iVRPhysState );
+	int GetVRPhysState() const { return m_iVRPhysState; }
+#if !defined( CLIENT_DLL )
+	void VRSetPhysState( bool active, bool magPresent, bool chambered, float rackTravel,
+		bool slideLocked = false, bool twoHanded = false, bool needsTwoHand = false );
+	void VRBumpShotSerial();
+	void VREmitEvent( EZ2VR_WeaponEvent_t eventKind );
+#endif
+#endif
 
 #ifdef MAPBASE
 #ifdef CLIENT_DLL

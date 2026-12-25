@@ -6,6 +6,9 @@
 
 #include "cbase.h"
 #include "basehlcombatweapon_shared.h"
+#ifdef EZ2_VR
+#include "vr_magazine_profiles.h"
+#endif
 #ifdef MAPBASE
 #include "mapbase/protagonist_system.h"
 #endif
@@ -72,6 +75,10 @@ ConVar sk_auto_reload_time( "sk_auto_reload_time", "3", FCVAR_REPLICATED );
 //-----------------------------------------------------------------------------
 void CBaseHLCombatWeapon::ItemHolsterFrame( void )
 {
+#if defined( EZ2_VR ) && !defined( CLIENT_DLL )
+	if ( VRMagazineProfile( ToBasePlayer( GetOwner() ) ) )
+		return;
+#endif
 	BaseClass::ItemHolsterFrame();
 
 	// Must be player held
