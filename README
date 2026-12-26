@@ -1,3 +1,18 @@
+         Entropy zero 2 VR.
+
+This repository contains the code for the VR modifications of Entropy : Zero 2 (EZ2)
+mod assets at https://steamcommunity.com/sharedfiles/filedetails/?id=3863143138
+
+To set up the mod download the repository and run sp/src/createentropyzeroproject.bat.  This will use VPC to generate two solution files, entropyzero.sln and entropyzero2.sln. Currently, Visual Studio 2022 (NOT Visual Studio 2013) must be installed to use these projects.
+to set up ez2vr-dxvk clone https://github.com/22222333323/ez2vr-dxvk/tree/dxvk-vr-bridge and use meson build system
+
+currently there is no repository for VR weapon assets
+
+gameplay preview: https://youtu.be/TkPFA7xHhy4
+
+
+
+
                Entropy : Zero
 
 This repository contains the code for the Half-Life 2 modifications Entropy : Zero (EZ1) and Entropy : Zero 2 (EZ2).
