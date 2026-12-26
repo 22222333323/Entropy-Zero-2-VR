@@ -25,6 +25,7 @@ $Project "Server (Entropy Zero 2)"
 	$Folder	"Source Files"
 	{	
 		$File	"$SRCDIR\game\shared\vr_shared_bridge.h"
+		$File	"$SRCDIR\game\shared\ez2vr_bridge.h"
 		$File	"$SRCDIR\game\shared\vr_base_weapon.h"
 		$File	"$SRCDIR\game\shared\vr_base_weapon.cpp"
 		$File	"$SRCDIR\game\shared\vr_magazine_profiles.h"
